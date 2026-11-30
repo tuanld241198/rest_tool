@@ -80,6 +80,18 @@ impl Editor {
             timeout_ms: self.timeout_ms,
         }
     }
+
+    /// Body là JSON object/array hợp lệ và chưa đẹp thì định dạng lại. Trả về true nếu đã đổi.
+    /// Giữ nguyên thứ tự key và giá trị; chỉ đổi khoảng trắng.
+    pub fn format_body_json(&mut self) -> bool {
+        match crate::json::pretty(&self.body) {
+            Some(pretty) if pretty != self.body => {
+                self.body = pretty;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Response đã chuẩn bị sẵn để hiển thị (chỉ giữ một bản body).
@@ -91,23 +103,29 @@ pub struct ResponseView {
     pub headers: Vec<Header>,
     pub body: String,
     pub truncated: bool,
+    /// Body là JSON: hiển thị có tô màu key/giá trị.
+    pub is_json: bool,
 }
 
 impl ResponseView {
     pub fn from_data(data: ResponseData) -> Self {
-        let is_json = data
+        let looks_json = data
             .headers
             .iter()
             .any(|h| h.name.eq_ignore_ascii_case("content-type") && h.value.contains("json"))
             || matches!(data.body.trim_start().as_bytes().first(), Some(b'{' | b'['));
 
         let mut body = data.body;
-        if is_json
-            && body.len() <= MAX_PRETTY_JSON
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&body)
-            && let Ok(pretty) = serde_json::to_string_pretty(&v)
-        {
-            body = pretty;
+        let mut is_json = false;
+        if looks_json && body.len() <= MAX_PRETTY_JSON {
+            // json::pretty giữ nguyên thứ tự key và giá trị số (serde_json::Value thì không).
+            if let Some(pretty) = crate::json::pretty(&body) {
+                body = pretty;
+                is_json = true;
+            }
+        } else if looks_json {
+            // Quá lớn để định dạng: vẫn tô màu theo token (tokenizer chịu được JSON bị cắt).
+            is_json = true;
         }
 
         let truncated = body.len() > MAX_BODY_DISPLAY;
@@ -126,6 +144,7 @@ impl ResponseView {
             headers: data.headers,
             body,
             truncated,
+            is_json,
         }
     }
 }
@@ -396,6 +415,13 @@ impl AppState {
             self.selected = Some(id);
             self.response = ResponseState::None;
             self.curl_warnings.clear();
+            // Body JSON viết liền (ví dụ từ file cũ): định dạng để dễ đọc. Chỉ đổi khoảng trắng nên
+            // không đánh dấu "chưa lưu"; bản đẹp được ghi ra file ở lần lưu kế tiếp.
+            if self.editor.format_body_json()
+                && let Some(r) = self.collection.request_mut(id)
+            {
+                r.spec.body = Some(self.editor.body.clone());
+            }
         }
     }
 
@@ -443,6 +469,7 @@ impl AppState {
             Ok(parsed) => {
                 let name = std::mem::take(&mut self.editor.name);
                 self.editor = Editor::from_spec(&name, &parsed.spec);
+                self.editor.format_body_json();
                 self.curl_warnings = parsed.warnings;
                 self.commit_editor();
                 self.info("Đã nhập lệnh curl");
@@ -835,6 +862,62 @@ mod tests {
 
         s.close();
         assert!(!s.open && s.matches.is_empty());
+    }
+
+    #[test]
+    fn response_json_keeps_server_key_order() {
+        let v = ResponseView::from_data(data(r#"{"z":1,"a":2,"m":3}"#, "application/json"));
+        assert!(v.is_json);
+        assert_eq!(v.body, "{\n  \"z\": 1,\n  \"a\": 2,\n  \"m\": 3\n}");
+        let v = ResponseView::from_data(data("xin chào", "text/plain"));
+        assert!(!v.is_json);
+        assert_eq!(v.body, "xin chào");
+    }
+
+    #[test]
+    fn format_body_json_only_touches_valid_json() {
+        let mut e = Editor {
+            body: r#"{"b":1,"a":[true,null]}"#.into(),
+            ..Default::default()
+        };
+        assert!(e.format_body_json());
+        assert_eq!(
+            e.body,
+            "{\n  \"b\": 1,\n  \"a\": [\n    true,\n    null\n  ]\n}"
+        );
+        assert!(!e.format_body_json(), "đã đẹp thì không đổi");
+
+        for raw in ["a=1&b=2", "{\"a\":", "", "nội dung thường"] {
+            let mut e = Editor {
+                body: raw.into(),
+                ..Default::default()
+            };
+            assert!(!e.format_body_json());
+            assert_eq!(e.body, raw);
+        }
+    }
+
+    #[test]
+    fn selecting_request_with_compact_json_body_formats_it() {
+        let (mut s, _, list, _) = state();
+        s.collection.request_mut(list).unwrap().spec.body = Some(r#"{"a":1}"#.into());
+        s.select(list);
+        assert_eq!(s.editor.body, "{\n  \"a\": 1\n}");
+        assert!(!s.dirty, "chỉ đổi khoảng trắng, không đánh dấu chưa lưu");
+        assert_eq!(
+            s.collection.request(list).unwrap().spec.body.as_deref(),
+            Some("{\n  \"a\": 1\n}")
+        );
+    }
+
+    #[test]
+    fn import_curl_formats_json_body_but_not_form_body() {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        assert!(s.import_curl(r#"curl http://h --json '{"x":1}'"#));
+        assert_eq!(s.editor.body, "{\n  \"x\": 1\n}");
+        assert!(s.import_curl("curl http://h -d 'a=1&b=2'"));
+        assert_eq!(s.editor.body, "a=1&b=2");
     }
 
     #[test]

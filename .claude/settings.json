@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": ["-NoProfile", "-File", "scripts/hooks/stop-verify.ps1"],
+            "timeout": 600,
+            "statusMessage": "Đang chạy verify (fmt, clippy, test)..."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,12 +1,27 @@
 #!/bin/sh
-# Chặn Claude (biến CLAUDECODE) cập nhật nhánh main/master theo bất kỳ cách nào
-# (commit, merge, reset, rebase, branch -f). Người dùng không bị ảnh hưởng.
+# Chặn Claude (biến CLAUDECODE) cập nhật các nhánh được bảo vệ theo bất kỳ cách nào
+# (commit, merge, reset, rebase, branch -f, pull lệch). Người dùng không bị ảnh hưởng.
+#
+# Ngoại lệ duy nhất: nhánh dev được phép ĐỒNG BỘ với origin/dev (git pull --ff-only), tức là
+# giá trị mới đúng bằng refs/remotes/origin/dev và chỉ tiến lên (fast-forward). Nhờ vậy Claude
+# kéo dev mới nhất về trước khi tạo nhánh làm việc, nhưng vẫn không thể đưa code của mình vào dev.
 [ -n "$CLAUDECODE" ] || exit 0
 [ "$1" = "prepared" ] || exit 0
+zero=0000000000000000000000000000000000000000
 while read -r old new ref; do
   case "$ref" in
+    refs/heads/dev)
+      remote=$(git rev-parse -q --verify refs/remotes/origin/dev 2>/dev/null)
+      if [ -n "$remote" ] && [ "$new" = "$remote" ]; then
+        # Tạo mới dev từ origin/dev, hoặc tiến lên tới origin/dev: cho phép.
+        if [ "$old" = "$zero" ] || git merge-base --is-ancestor "$old" "$new" 2>/dev/null; then
+          continue
+        fi
+      fi
+      echo "CHẶN: Claude chỉ được đồng bộ dev với origin/dev (git pull --ff-only), không được thay đổi dev theo cách khác. Tạo nhánh riêng (git switch -c claude/<tên> dev) rồi mở pull request." >&2
+      exit 1 ;;
     refs/heads/main|refs/heads/master)
-      echo "CHẶN: Claude không được thay đổi nhánh ${ref#refs/heads/}. Hãy làm việc trên nhánh khác (vd: dev)." >&2
+      echo "CHẶN: Claude không được thay đổi nhánh ${ref#refs/heads/}. Làm việc trên nhánh claude/... tách từ dev rồi mở pull request." >&2
       exit 1 ;;
   esac
 done

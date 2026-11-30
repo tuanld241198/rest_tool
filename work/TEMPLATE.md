@@ -1,6 +1,7 @@
 # Đang làm
 
 - Task: (không có)
+- Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
 - Cập nhật: YYYY-MM-DD HH:MM
 - Gốc: main @ <commit>
@@ -17,6 +18,11 @@
 ## Bước tiếp theo
 
 (MỘT hành động cụ thể: lệnh cần chạy hoặc file:dòng cần sửa. Đủ để làm tiếp mà không đọc gì thêm.)
+
+## Phân tích CodeGraph
+
+(sync/bỏ qua + số file/dòng; lệnh đã chạy; symbol bị ảnh hưởng; test bị ảnh hưởng; quyết định rút ra.
+Hoặc: "không đụng code Rust".)
 
 ## Quyết định đã chốt
 

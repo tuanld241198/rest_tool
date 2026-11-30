@@ -1,10 +1,10 @@
 #!/bin/sh
-# Chặn Claude (biến CLAUDECODE) đẩy lên nhánh main/master trên remote.
+# Chặn Claude (biến CLAUDECODE) push lên các nhánh được bảo vệ trên remote.
 [ -n "$CLAUDECODE" ] || exit 0
 while read -r lref lsha rref rsha; do
   case "$rref" in
-    refs/heads/main|refs/heads/master)
-      echo "CHẶN: Claude không được push lên ${rref#refs/heads/}. Push nhánh khác (vd: dev) rồi tạo pull request." >&2
+    refs/heads/main|refs/heads/master|refs/heads/dev)
+      echo "CHẶN: Claude không được push lên ${rref#refs/heads/}. Push nhánh riêng rồi mở pull request vào dev." >&2
       exit 1 ;;
   esac
 done

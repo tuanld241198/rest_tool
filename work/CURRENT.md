@@ -2,8 +2,8 @@
 
 - Task: (không có)
 - Trạng thái: idle
-- Cập nhật: 2026-11-30 13:25
-- Gốc: main @ (commit task 004)
+- Cập nhật: 2026-11-30 22:25
+- Gốc: main @ (commit 004b)
 
 ## Mục tiêu
 
@@ -11,20 +11,22 @@
 
 ## Bước tiếp theo
 
-Người dùng đang test GUI (task 004). Chờ phản hồi. Việc có thể làm tiếp:
-thí nghiệm renderer CPU để giảm RAM GUI (cần người dùng đồng ý), hoặc task 005 WebSocket.
+Người dùng đang test GUI. Bản họ đang mở là bản CŨ (trước 004b): cần đóng và mở lại bằng
+`cargo run --release -p rest-tool` để thấy giao diện sáng. Sau đó chạy lại verify.ps1 đầy đủ
+(lần này chạy bench-gui với CARGO_TARGET_DIR=target/preview vì exe bị khoá).
 
 ## Quyết định đã chốt
 
-- GUI egui + glow (wgpu đã thử, tệ gấp 3 về RAM). Font hệ thống cho tiếng Việt.
-- Ngân sách: rt 3 MB / 12 MB; GUI 8 MB / WS 130 MB / private 125 MB (chỉ được giảm).
+- GUI egui + glow; theme sáng mặc định, nút chuyển tối, lưu theme.txt.
+- Chụp màn hình tự động: dùng PrintWindow (không dùng CopyFromScreen — bị cửa sổ khác che).
+- Ngân sách: rt 3 MB / 12 MB; GUI 8 MB / WS 130 MB / private 125 MB.
 
 ## File đã đụng
 
 ## Verify gần nhất
 
-Task 004: full PASS, 70 test.
+004b: quick PASS 73 test; bench-mem OK; bench-gui OK (target/preview).
 
 ## Chờ người dùng
 
-Phản hồi sau khi test GUI; quyết định có thử renderer CPU không.
+Đánh giá giao diện mới; quyết định có thử renderer CPU không.

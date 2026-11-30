@@ -185,6 +185,8 @@ pub struct AppState {
     pub dialog: Option<Dialog>,
     /// Request đang chờ gửi đi; App lấy ra và chuyển cho worker.
     pub outbox: Vec<(u64, RequestSpec)>,
+    /// Giao diện tối (mặc định sáng).
+    pub dark_mode: bool,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -202,6 +204,7 @@ impl AppState {
             status: None,
             dialog: None,
             outbox: Vec::new(),
+            dark_mode: false,
             in_flight: None,
             next_job: 1,
         }

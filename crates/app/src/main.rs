@@ -5,6 +5,7 @@
 mod config;
 mod fonts;
 mod state;
+mod theme;
 mod ui;
 mod worker;
 
@@ -18,10 +19,24 @@ fn main() -> eframe::Result {
         .map(PathBuf::from)
         .unwrap_or_else(config::default_collection_path);
     let mut state = state::AppState::open(path);
+    state.dark_mode = config::load_dark_mode();
+
+    // Dùng cho chụp màn hình/đo tự động: chọn sẵn request theo đường dẫn "Thư mục/Tên".
+    if let Ok(path) = std::env::var("RT_GUI_SELECT_PATH") {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if let Some(id) = state.collection.find_by_path(&parts) {
+            state.select(id);
+        }
+    }
+    if let Ok(dark) = std::env::var("RT_GUI_DARK") {
+        state.dark_mode = dark == "1";
+    }
 
     // Dùng cho đo RAM: gửi sẵn một request khi khởi động để tính cả luồng mạng.
     if let Ok(url) = std::env::var("RT_GUI_SEND_URL") {
-        state.editor.url = url;
+        if !url.is_empty() {
+            state.editor.url = url;
+        }
         state.send();
     }
 
@@ -41,6 +56,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, state.dark_mode);
             Ok(Box::new(ui::App::new(state)))
         }),
     )

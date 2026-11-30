@@ -17,4 +17,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 12:45 | 004 | app core | crates/app: state.rs (11 test), worker.rs lười, ui.rs, config.rs | test PASS | -
 2026-11-30 12:55 | 004 | font | phát hiện font egui thiếu chữ Việt → fonts.rs nạp font hệ thống (verdana trước), 3 test | test PASS | -
 2026-11-30 13:10 | 004 | RAM GUI | bench-gui.ps1; glow ~105 MB (driver AMD 60 MB); wgpu thử 316-339 MB → gỡ; ngân sách GUI 8/130/125 | - | -
-2026-11-30 13:20 | 004 | nhìn UI | chụp cửa sổ thật; sửa thanh trên (nút bị đẩy ra ngoài) + panel response quá thấp | full PASS, 70 test | (commit task 004)
+2026-11-30 13:20 | 004 | nhìn UI | chụp cửa sổ thật; sửa thanh trên (nút bị đẩy ra ngoài) + panel response quá thấp | full PASS, 70 test | c3d3b59
+2026-11-30 22:20 | 004b | giao diện sáng | theme.rs (sáng mặc định, nút sáng/tối), hàng request tự vẽ, nút Gửi màu nhấn, pill status, status bar; sửa ô header bị co (Grid) và vạch đen (clear_color) | quick PASS 73 test, bench OK | (commit 004b)

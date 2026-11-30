@@ -32,6 +32,20 @@ pub fn default_collection_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("collection.json"))
 }
 
+/// Chế độ tối đã lưu (mặc định: sáng).
+pub fn load_dark_mode() -> bool {
+    config_dir()
+        .and_then(|d| fs::read_to_string(d.join("theme.txt")).ok())
+        .is_some_and(|s| s.trim() == "dark")
+}
+
+pub fn save_dark_mode(dark: bool) {
+    if let Some(dir) = config_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join("theme.txt"), if dark { "dark" } else { "light" });
+    }
+}
+
 /// Ghi nhớ collection đang mở cho lần chạy sau. Lỗi ghi thì bỏ qua (không quan trọng).
 pub fn remember(path: &std::path::Path) {
     if let (Some(dir), Some(file)) = (config_dir(), last_file()) {

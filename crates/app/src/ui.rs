@@ -3,11 +3,15 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, ComboBox, Event, Id, Key, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{
+    self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
+    Sense, TextEdit, Ui, vec2,
+};
 use rest_tool_core::{Item, ItemId};
 
 use crate::config;
 use crate::state::{AppState, Dialog, HeaderRow, METHODS, ResponseState};
+use crate::theme::{self, Palette};
 use crate::worker::Worker;
 
 pub struct App {
@@ -67,6 +71,12 @@ impl eframe::App for App {
         self.dispatch(&ctx);
     }
 
+    /// Màu nền xoá khung hình. Mặc định của eframe là xám gần đen, lộ ra thành vạch tối 1 px
+    /// giữa các panel khi màn hình scale lẻ (150%). Dùng màu nền panel để không thấy khe.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.state.dirty {
             self.state.save();
@@ -78,18 +88,47 @@ impl eframe::App for App {
 /// Vẽ toàn bộ giao diện. Tách khỏi `App` để test chạy được không cần cửa sổ.
 pub fn draw(ui: &mut Ui, s: &mut AppState) {
     shortcuts(ui, s);
-    egui::Panel::top("top").show(ui, |ui| top_bar(ui, s));
+    let p = Palette::of(ui);
+    let bar = Frame::new()
+        .fill(p.bar_bg)
+        .inner_margin(Margin::symmetric(12, 7));
+    egui::Panel::top("top")
+        .frame(bar)
+        .show(ui, |ui| top_bar(ui, s));
+    egui::Panel::bottom("status")
+        .frame(
+            Frame::new()
+                .fill(p.bar_bg)
+                .inner_margin(Margin::symmetric(12, 3)),
+        )
+        .show(ui, |ui| status_bar(ui, s));
     egui::Panel::left("tree")
         .resizable(true)
-        .default_size(260.0)
+        .default_size(270.0)
+        .frame(
+            Frame::new()
+                .fill(p.sidebar_bg)
+                .inner_margin(Margin::same(10)),
+        )
         .show(ui, |ui| sidebar(ui, s));
     // min_size: nếu không, panel co theo nội dung khung hình đầu (lúc chưa có response) và giữ luôn.
     egui::Panel::bottom("response")
         .resizable(true)
         .min_size(280.0)
         .default_size(380.0)
+        .frame(
+            Frame::new()
+                .fill(ui.visuals().panel_fill)
+                .inner_margin(Margin::symmetric(16, 10)),
+        )
         .show(ui, |ui| response_panel(ui, s));
-    egui::CentralPanel::default_margins().show(ui, |ui| editor(ui, s));
+    egui::CentralPanel::default_margins()
+        .frame(
+            Frame::new()
+                .fill(ui.visuals().panel_fill)
+                .inner_margin(Margin::symmetric(16, 12)),
+        )
+        .show(ui, |ui| editor(ui, s));
     dialogs(ui.ctx(), s);
 }
 
@@ -109,42 +148,78 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
 }
 
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
+    let p = Palette::of(ui);
     ui.horizontal(|ui| {
-        // Nút trước, tên sau: đường dẫn dài không được đẩy nút ra ngoài cửa sổ.
-        if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
-            s.save();
-        }
-        if ui.button("Mở…").clicked() {
-            s.dialog = Some(Dialog::OpenCollection {
-                path: s.collection_path.display().to_string(),
-            });
-        }
-        if ui.button("Import cURL").clicked() {
-            s.dialog = Some(Dialog::ImportCurl {
-                text: String::new(),
-            });
-        }
-        ui.separator();
-        ui.strong(&s.collection.name);
+        ui.label(
+            RichText::new("rest-tool")
+                .strong()
+                .size(15.0)
+                .color(p.accent),
+        );
+        ui.add_space(10.0);
+        ui.label(RichText::new(&s.collection.name).strong());
         let file = s
             .collection_path
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        ui.weak(file)
+        ui.label(RichText::new(file).color(p.weak))
             .on_hover_text(s.collection_path.display().to_string());
         if s.dirty {
-            ui.colored_label(Color32::from_rgb(230, 160, 40), "● chưa lưu");
+            ui.label(RichText::new("● chưa lưu").color(p.warn).small());
         }
-        if let Some(st) = &s.status {
-            ui.separator();
-            let color = if st.is_error {
-                Color32::from_rgb(220, 80, 80)
+
+        // Nút đặt bên phải: tên dài không đẩy được nút ra khỏi cửa sổ.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let theme_label = if s.dark_mode {
+                "Giao diện sáng"
             } else {
-                ui.visuals().weak_text_color()
+                "Giao diện tối"
             };
-            ui.colored_label(color, &st.text);
+            if ui.button(theme_label).clicked() {
+                s.dark_mode = !s.dark_mode;
+                theme::apply(ui.ctx(), s.dark_mode);
+                config::save_dark_mode(s.dark_mode);
+            }
+            if ui.button("Import cURL").clicked() {
+                s.dialog = Some(Dialog::ImportCurl {
+                    text: String::new(),
+                });
+            }
+            if ui.button("Mở…").clicked() {
+                s.dialog = Some(Dialog::OpenCollection {
+                    path: s.collection_path.display().to_string(),
+                });
+            }
+            if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
+                s.save();
+            }
+        });
+    });
+}
+
+fn status_bar(ui: &mut Ui, s: &AppState) {
+    let p = Palette::of(ui);
+    ui.horizontal(|ui| {
+        match &s.status {
+            Some(st) => {
+                let c = if st.is_error { p.error } else { p.weak };
+                ui.label(RichText::new(&st.text).color(c).small());
+            }
+            None => {
+                ui.label(RichText::new("Sẵn sàng").color(p.weak).small());
+            }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} request · Ctrl+Enter gửi · Ctrl+S lưu",
+                    s.collection.request_count()
+                ))
+                .color(p.weak)
+                .small(),
+            );
+        });
     });
 }
 
@@ -161,21 +236,29 @@ enum TreeAction {
 }
 
 fn sidebar(ui: &mut Ui, s: &mut AppState) {
+    let p = Palette::of(ui);
     let mut actions = Vec::new();
+    ui.label(RichText::new("COLLECTION").small().strong().color(p.weak));
     ui.horizontal(|ui| {
-        if ui.button("+ Thư mục").clicked() {
-            actions.push(TreeAction::NewFolder(None));
-        }
         if ui.button("+ Request").clicked() {
             actions.push(TreeAction::NewRequest(None));
         }
+        if ui.button("+ Thư mục").clicked() {
+            actions.push(TreeAction::NewFolder(None));
+        }
     });
-    ui.separator();
+    ui.add_space(4.0);
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if s.collection.items.is_empty() {
-                ui.weak("Chưa có request nào.");
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(
+                        "Chưa có request nào.\nBấm \"+ Request\" hoặc dán lệnh curl vào ô URL.",
+                    )
+                    .color(p.weak),
+                );
             }
             tree(ui, s, &s.collection.items, &mut actions);
         });
@@ -220,17 +303,7 @@ fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>
             }
             Item::Request(r) => {
                 let selected = s.selected == Some(r.id);
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{:<6}", r.spec.method.to_uppercase()))
-                                .monospace()
-                                .small()
-                                .color(method_color(&r.spec.method)),
-                        );
-                        ui.selectable_label(selected, &r.name)
-                    })
-                    .inner;
+                let resp = request_row(ui, &r.spec.method, &r.name, selected);
                 if resp.clicked() {
                     actions.push(TreeAction::Select(r.id));
                 }
@@ -286,14 +359,42 @@ fn item_menu(
     }
 }
 
-fn method_color(method: &str) -> Color32 {
-    match method.to_ascii_uppercase().as_str() {
-        "GET" => Color32::from_rgb(90, 170, 90),
-        "POST" => Color32::from_rgb(220, 160, 60),
-        "PUT" | "PATCH" => Color32::from_rgb(90, 140, 220),
-        "DELETE" => Color32::from_rgb(220, 80, 80),
-        _ => Color32::GRAY,
+/// Một hàng request trong cây: badge method + tên, cả hàng bấm được, nền khi rê chuột/được chọn.
+fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        let bg = if selected {
+            p.row_selected
+        } else if resp.hovered() {
+            p.row_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, 6.0, bg);
+        let upper = method.to_ascii_uppercase();
+        let short = match upper.as_str() {
+            "DELETE" => "DEL",
+            "OPTIONS" => "OPT",
+            other => other,
+        };
+        painter.text(
+            rect.left_center() + vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            short,
+            FontId::monospace(10.5),
+            p.method(method),
+        );
+        painter.text(
+            rect.left_center() + vec2(52.0, 0.0),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(13.5),
+            if selected { p.accent } else { p.text },
+        );
     }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 // --- Editor ---------------------------------------------------------------------
@@ -342,14 +443,23 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         }
     }
 
+    let p = Palette::of(ui);
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
+        let method_color = p.method(&s.editor.method);
         ComboBox::from_id_salt("method")
-            .selected_text(s.editor.method.clone())
-            .width(90.0)
+            .selected_text(
+                RichText::new(s.editor.method.clone())
+                    .strong()
+                    .color(method_color),
+            )
+            .width(96.0)
+            .height(300.0)
             .show_ui(ui, |ui| {
                 for m in METHODS {
+                    let text = RichText::new(m).strong().color(p.method(m));
                     if ui
-                        .selectable_value(&mut s.editor.method, m.to_string(), m)
+                        .selectable_value(&mut s.editor.method, m.to_string(), text)
                         .changed()
                     {
                         changed = true;
@@ -358,11 +468,12 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             });
         let sending = s.is_sending();
         let send_label = if sending { "Đang gửi…" } else { "Gửi" };
-        let right_width = 190.0;
+        let right_width = 230.0;
         let url = ui.add(
             TextEdit::singleline(&mut s.editor.url)
                 .id(url_id)
-                .hint_text("https://… hoặc dán lệnh curl")
+                .hint_text("https://api.example.com/…  hoặc dán lệnh curl")
+                .margin(Margin::symmetric(10, 7))
                 .desired_width((ui.available_width() - right_width).max(120.0)),
         );
         if url.changed() {
@@ -372,24 +483,36 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                 s.import_curl(&text);
             }
         }
+        let send = egui::Button::new(RichText::new(send_label).strong().color(p.accent_text))
+            .fill(p.accent)
+            .min_size(vec2(88.0, 32.0));
         if ui
-            .add_enabled(!sending, egui::Button::new(send_label))
+            .add_enabled(!sending, send)
             .on_hover_text("Ctrl+Enter")
             .clicked()
         {
             s.send();
         }
-        if ui.button("Copy as cURL").clicked() {
+        if ui
+            .add(egui::Button::new("Copy as cURL").min_size(vec2(0.0, 32.0)))
+            .clicked()
+        {
             ui.ctx().copy_text(s.copy_as_curl());
             s.info("Đã chép lệnh curl vào clipboard");
         }
     });
 
     if !s.curl_warnings.is_empty() {
+        ui.add_space(2.0);
         for w in &s.curl_warnings {
-            ui.colored_label(Color32::from_rgb(230, 160, 40), format!("⚠ {w}"));
+            ui.label(
+                RichText::new(format!("Cảnh báo: {w}"))
+                    .color(p.warn)
+                    .small(),
+            );
         }
     }
+    ui.add_space(6.0);
 
     let tab_id = Id::unique("editor-tab");
     let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
@@ -429,32 +552,31 @@ fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
     ScrollArea::vertical()
         .id_salt("headers-scroll")
         .show(ui, |ui| {
-            egui::Grid::new("headers")
-                .num_columns(4)
-                .striped(true)
-                .show(ui, |ui| {
-                    for (i, row) in rows.iter_mut().enumerate() {
-                        changed |= ui.checkbox(&mut row.enabled, "").changed();
-                        changed |= ui
-                            .add(
-                                TextEdit::singleline(&mut row.name)
-                                    .hint_text("Tên")
-                                    .desired_width(180.0),
-                            )
-                            .changed();
-                        changed |= ui
-                            .add(
-                                TextEdit::singleline(&mut row.value)
-                                    .hint_text("Giá trị")
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed();
-                        if ui.small_button("x").on_hover_text("Xoá header").clicked() {
-                            remove = Some(i);
-                        }
-                        ui.end_row();
+            // Không dùng Grid: Grid co cột theo nội dung nên ô text bị hẹp còn vài chữ.
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut row.enabled, "").changed();
+                    let name_w = (ui.available_width() * 0.32).clamp(140.0, 300.0);
+                    changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut row.name)
+                                .hint_text("Tên")
+                                .desired_width(name_w),
+                        )
+                        .changed();
+                    let value_w = (ui.available_width() - 44.0).max(120.0);
+                    changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut row.value)
+                                .hint_text("Giá trị")
+                                .desired_width(value_w),
+                        )
+                        .changed();
+                    if ui.small_button("x").on_hover_text("Xoá header").clicked() {
+                        remove = Some(i);
                     }
                 });
+            }
             if ui.button("+ Header").clicked() {
                 rows.push(HeaderRow {
                     enabled: true,
@@ -480,9 +602,12 @@ enum ResponseTab {
 }
 
 fn response_panel(ui: &mut Ui, s: &mut AppState) {
+    let p = Palette::of(ui);
+    ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
     match &s.response {
         ResponseState::None => {
-            ui.weak("Chưa có response. Bấm Gửi (Ctrl+Enter).");
+            ui.add_space(8.0);
+            ui.label(RichText::new("Chưa có response. Bấm Gửi (Ctrl+Enter).").color(p.weak));
         }
         ResponseState::Waiting => {
             ui.horizontal(|ui| {
@@ -491,28 +616,37 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             });
         }
         ResponseState::Failed(e) => {
-            ui.colored_label(Color32::from_rgb(220, 80, 80), format!("Lỗi: {e}"));
+            ui.label(RichText::new(format!("Lỗi: {e}")).color(p.error));
         }
         ResponseState::Done(v) => {
             let mut copy = None;
             ui.horizontal(|ui| {
-                let color = match v.status {
-                    200..=299 => Color32::from_rgb(90, 170, 90),
-                    300..=399 => Color32::from_rgb(90, 140, 220),
-                    _ => Color32::from_rgb(220, 80, 80),
-                };
-                ui.colored_label(color, RichText::new(v.status.to_string()).strong());
-                ui.label(format!("{} ms", v.elapsed_ms));
-                ui.label(human_size(v.size_bytes));
+                let (fg, bg) = p.status(v.status);
+                Frame::new()
+                    .fill(bg)
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{} {}", v.status, reason(v.status)))
+                                .strong()
+                                .color(fg),
+                        );
+                    });
+                ui.label(RichText::new(format!("{} ms", v.elapsed_ms)).color(p.weak));
+                ui.label(RichText::new(human_size(v.size_bytes)).color(p.weak));
                 if v.truncated {
-                    ui.colored_label(
-                        Color32::from_rgb(230, 160, 40),
-                        "body quá lớn, chỉ hiển thị phần đầu",
+                    ui.label(
+                        RichText::new("body quá lớn, chỉ hiển thị phần đầu")
+                            .color(p.warn)
+                            .small(),
                     );
                 }
-                if ui.button("Copy body").clicked() {
-                    copy = Some(v.body.clone());
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Copy body").clicked() {
+                        copy = Some(v.body.clone());
+                    }
+                });
             });
 
             let tab_id = Id::unique("response-tab");
@@ -558,6 +692,31 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                 s.info("Đã chép body");
             }
         }
+    }
+}
+
+fn reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
     }
 }
 

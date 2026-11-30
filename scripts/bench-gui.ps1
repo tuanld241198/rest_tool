@@ -35,8 +35,10 @@ $exe = if ($IsWindows) { '.exe' } else { '' }
 $featArgs = if ($Features) { @('--features', $Features) } else { @() }
 cargo build --release -p rest-tool -p testkit --bins --quiet @featArgs
 if ($LASTEXITCODE -ne 0) { throw 'build release thất bại' }
-$app = Join-Path $root "target/release/rest-tool$exe"
-$mockPath = Join-Path $root "target/release/mock-server$exe"
+# CARGO_TARGET_DIR cho phép đo khi bản trong target/ đang chạy (file .exe bị khóa).
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+$app = Join-Path $targetDir "release/rest-tool$exe"
+$mockPath = Join-Path $targetDir "release/mock-server$exe"
 $sizeMb = [math]::Round((Get-Item $app).Length / 1MB, 2)
 
 $work = Join-Path $root 'target/bench/gui'

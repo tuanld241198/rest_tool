@@ -26,4 +26,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-12-01 01:45 | - | pull dev trước | nhánh claude/20261201-pull-dev-truoc: /bat-dau pull --ff-only dev rồi tách nhánh; hook cho phép dev tiến lên đúng origin/dev, còn lại vẫn chặn; /tao-pr ưu tiên gh | thử hook clone tạm OK | be8f1c8
 2026-12-01 02:00 | - | CodeGraph + bỏ tạo PR | cùng nhánh: /bat-dau bắt buộc CodeGraph (ghi CURRENT.md); /tao-pr → /ket-thuc (verify, report, commit, push; KHÔNG tạo PR, người dùng tự tạo); CLAUDE.md | - | PR #3 (merged 475d84f)
 2026-12-01 02:10 | 004d | CodeGraph bổ sung | report 004d: phân tích impact/callers cho các symbol đã sửa; ghi hạn chế của affected/impact | - | 94da8e3
-2026-12-01 02:30 | 004d | gỡ xung đột | merge origin/dev (475d84f) vào nhánh JSON; xung đột chỉ ở work/CURRENT.md, work/JOURNAL.md | (xem dưới) | (push nhánh)
+2026-12-01 02:30 | 004d | gỡ xung đột | merge origin/dev (475d84f) vào nhánh JSON; xung đột chỉ ở work/CURRENT.md, work/JOURNAL.md; lần đầu lỡ commit còn dấu xung đột trong CURRENT.md, sửa ở 367b68b | full PASS 91 test, merge-tree vào dev sạch | (push nhánh)

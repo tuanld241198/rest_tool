@@ -74,6 +74,24 @@ impl Palette {
         Color32::from_rgb(r, g, b)
     }
 
+    /// Màu tô cú pháp JSON theo loại token.
+    pub fn json(&self, kind: crate::json::Kind) -> Color32 {
+        use crate::json::Kind;
+        let dark = self.text == DARK.text;
+        let rgb = |l: (u8, u8, u8), d: (u8, u8, u8)| {
+            let (r, g, b) = if dark { d } else { l };
+            Color32::from_rgb(r, g, b)
+        };
+        match kind {
+            Kind::Key => rgb((29, 78, 216), (122, 162, 247)),
+            Kind::Str => rgb((21, 128, 61), (158, 206, 106)),
+            Kind::Num => rgb((180, 83, 9), (255, 158, 100)),
+            Kind::Lit => rgb((124, 58, 237), (187, 154, 247)),
+            Kind::Punct => self.weak,
+            Kind::Other => self.text,
+        }
+    }
+
     /// Màu chữ và màu nền nhạt cho mã trạng thái HTTP.
     pub fn status(&self, code: u16) -> (Color32, Color32) {
         let fg = match code {

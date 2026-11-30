@@ -13,16 +13,38 @@
             ],
             "timeout": 600,
             "statusMessage": "Đang chạy verify (fmt, clippy, test)..."
+          },
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": ["-NoProfile", "-File", "scripts/hooks/stop-worklog.ps1"],
+            "timeout": 30
           }
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "SessionStart": [
       {
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
-            "command": "codegraph.cmd prompt-hook"
+            "command": "pwsh",
+            "args": ["-NoProfile", "-File", "scripts/hooks/session-start.ps1"],
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": ["-NoProfile", "-File", "scripts/hooks/log-edit.ps1"],
+            "timeout": 15
           }
         ]
       }

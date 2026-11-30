@@ -1,0 +1,5 @@
+{
+  "min_changed_lines": 200,
+  "min_changed_files": 5,
+  "paths": ["*.rs", "*Cargo.toml"]
+}

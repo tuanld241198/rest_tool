@@ -12,18 +12,59 @@
 - `docs/tasks/` — mỗi task một file, có tiêu chí chấp nhận. `docs/adr/` — quyết định kỹ thuật.
 - `reports/` — báo cáo sau mỗi task. `scripts/` — verify, bench, hook.
 
+## Nhật ký và làm tiếp khi bị ngắt
+
+Mục đích: phiên bị ngắt (mất kết nối, lỗi, hết token, compact) thì phiên sau làm tiếp được
+chỉ với một lần nạp `work/CURRENT.md`, không phải đọc lại cả dự án.
+
+| File | Ai ghi | Nội dung |
+|------|--------|----------|
+| `work/CURRENT.md` | Claude | Task đang làm: kế hoạch, bước tiếp theo, quyết định. Ngắn (≤ 60 dòng) |
+| `work/JOURNAL.md` | Claude | Nhật ký: mỗi bước xong một dòng, append-only |
+| `work/edits.log` | hook, tự động | Mỗi lần Write/Edit một dòng (không commit) |
+
+Quy tắc ghi (ghi trước, làm sau):
+
+1. **Bắt đầu task** (có file sửa, hoặc nhiều hơn vài lệnh): chép `work/TEMPLATE.md` vào
+   `work/CURRENT.md`, điền task, mục tiêu, kế hoạch, đặt `Trạng thái: in_progress`.
+2. **Trước mỗi bước**: đánh dấu bước đó `[>]` và ghi "Bước tiếp theo" là việc sắp làm.
+   Đây là ghi trước: nếu bị ngắt giữa chừng, phiên sau biết đang làm gì.
+3. **Sau mỗi bước**: đánh dấu `[x]` kèm kết quả ngắn, cập nhật "Bước tiếp theo", "File đã đụng",
+   "Verify gần nhất"; thêm một dòng vào `work/JOURNAL.md`.
+4. Ghi những gì đã quyết vào "Quyết định đã chốt", để phiên sau không phải suy nghĩ lại.
+5. **Xong task**: dòng tổng kết vào JOURNAL.md, rồi chép lại `work/TEMPLATE.md` thành
+   CURRENT.md với `Trạng thái: idle`.
+6. Viết ngắn, dùng `file:dòng`. CURRENT.md là trạng thái, không phải tài liệu.
+
+Cơ chế tự động:
+
+- Hook SessionStart nạp sẵn CURRENT.md, các file sửa sau lần cập nhật cuối, `git status` vào
+  context khi có task dở. Không có task thì chỉ một dòng.
+- Hook PostToolUse ghi `work/edits.log` cho mỗi lần Write/Edit. Sửa bằng lệnh shell thì không
+  được ghi lại, nên khi sửa file bằng shell phải tự ghi vào CURRENT.md.
+- Hook Stop chặn kết thúc lượt (một lần) nếu đã sửa file mà chưa cập nhật CURRENT.md.
+- Làm tiếp: skill `/resume-work`.
+
 ## Trước khi phát triển tính năng: tra CodeGraph
 
 Bắt buộc trước khi viết code cho một task hay tính năng mới (không cần với sửa lỗi chính tả, tài liệu):
 
-1. Cập nhật index: `codegraph sync` (xem skill `/codegraph-update`).
-2. Tra vùng code liên quan bằng tool MCP `codegraph_explore`, hoặc `codegraph explore "<câu hỏi>"`
-   nếu MCP chưa có trong phiên.
+1. Chạy `pwsh -NoProfile -File scripts/codegraph-sync.ps1` (không có `-Force`). Script chỉ sync
+   khi code đã khác lần sync trước vượt ngưỡng trong `scripts/codegraph.json`; nếu dưới ngưỡng
+   thì dùng index hiện có. Không tự ý chạy `codegraph sync`/`index` trực tiếp.
+2. Tra vùng code liên quan bằng `codegraph explore "<câu hỏi>"` (CLI; dự án không dùng MCP
+   server của CodeGraph để nó không chạy nền).
 3. Với mỗi symbol định sửa (hàm, struct, trait), chạy `codegraph impact <symbol>` hoặc
    `codegraph callers <symbol>` để biết những chỗ bị ảnh hưởng, và `codegraph affected <file>`
    để biết test nào cần chạy lại.
-4. Ghi kết quả vào mục "Phân tích CodeGraph" của report: đã hỏi gì, symbol nào bị ảnh hưởng,
-   quyết định thiết kế rút ra từ đó.
+4. Ghi kết quả vào mục "Phân tích CodeGraph" của report: script đã sync hay bỏ qua (kèm số
+   file/dòng thay đổi), đã hỏi gì, symbol nào bị ảnh hưởng, quyết định thiết kế rút ra từ đó.
+
+Index có thể cũ hơn code một chút (dưới ngưỡng). Với những file vừa sửa trong lượt này, đọc
+trực tiếp file thay vì tin hoàn toàn vào kết quả CodeGraph.
+
+Lệnh `codegraph` có thể chưa có trong PATH của phiên; khi đó dùng
+`& "$env:LOCALAPPDATA\codegraph\current\bin\codegraph.cmd"`.
 
 Nếu không chạy được CodeGraph thì ghi rõ trong report và tiếp tục bằng cách đọc code trực tiếp.
 

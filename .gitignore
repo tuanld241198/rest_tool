@@ -1,2 +1,4 @@
 /target
 .claude/settings.local.json
+# Nhật ký sửa file tự động (cục bộ, xoay vòng); nhật ký có nghĩa nằm ở work/JOURNAL.md
+/work/edits.log

@@ -6,6 +6,7 @@
 
 ## Phân tích CodeGraph (trước khi code)
 
+- codegraph-sync.ps1: đã sync / bỏ qua (… file, … dòng thay đổi)
 - Câu hỏi / lệnh đã chạy:
 - Symbol bị ảnh hưởng:
 - Quyết định rút ra:

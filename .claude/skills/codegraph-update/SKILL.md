@@ -5,26 +5,30 @@ description: Cập nhật lại index CodeGraph của rest_tool. Dùng khi ngư�
 
 # Cập nhật index CodeGraph
 
-Lệnh `codegraph` có thể chưa có trong PATH của phiên hiện tại (PATH mới chỉ có sau khi mở lại
-terminal/ứng dụng). Nếu `codegraph` không chạy được, dùng đường dẫn đầy đủ:
-`& "$env:LOCALAPPDATA\codegraph\current\bin\codegraph.cmd"`.
+CodeGraph trong dự án này **không chạy nền**: không có MCP server, không có file watcher,
+không có hook theo prompt. Index chỉ được cập nhật qua `scripts/codegraph-sync.ps1`.
 
-## Các bước
+## Khi người dùng yêu cầu cập nhật
 
-1. Mặc định chạy cập nhật tăng dần:
-   ```powershell
-   codegraph sync
-   ```
-2. Chỉ chạy dựng lại toàn bộ khi người dùng yêu cầu ("index lại từ đầu", "rebuild") hoặc
-   `sync` báo lỗi/kết quả rõ ràng sai:
-   ```powershell
-   codegraph index
-   ```
-3. Nếu báo đang bị khóa (lock), kiểm tra không còn tiến trình codegraph nào đang index rồi chạy
-   `codegraph unlock`, sau đó thử lại bước 1.
-4. Chạy `codegraph status` và báo lại cho người dùng ngắn gọn:
-   - đã chạy `sync` hay `index`, có lỗi không;
-   - số file, node, edge (so với trước nếu biết);
-   - ngôn ngữ được index.
+Người dùng đã ra lệnh nên luôn sync, bỏ qua ngưỡng:
+
+```powershell
+pwsh -NoProfile -File scripts/codegraph-sync.ps1 -Force
+```
+
+Chỉ khi người dùng nói "index lại từ đầu" / "rebuild", hoặc kết quả sync rõ ràng sai:
+
+```powershell
+pwsh -NoProfile -File scripts/codegraph-sync.ps1 -Rebuild
+```
+
+Nếu báo lỗi lock: kiểm tra không còn tiến trình codegraph nào đang chạy, chạy `codegraph unlock`
+(hoặc `& "$env:LOCALAPPDATA\codegraph\current\bin\codegraph.cmd" unlock`) rồi thử lại.
+
+## Báo lại cho người dùng
+
+- Đã chạy `sync` hay `index`, và vì sao (dòng "Chạy ... vì: ..." trong output).
+- Số file, node, edge (từ phần `codegraph status` ở cuối output).
 
 Không xoá `.codegraph/` hay chạy `codegraph uninit` nếu người dùng không yêu cầu rõ.
+Ngưỡng tự động nằm trong `scripts/codegraph.json`; chỉ đổi khi người dùng yêu cầu.

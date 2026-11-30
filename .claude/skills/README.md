@@ -3,6 +3,7 @@
 | Skill | Gọi bằng | Việc |
 |-------|----------|------|
 | [codegraph-update](codegraph-update/SKILL.md) | `/codegraph-update` | Cập nhật lại index CodeGraph |
+| [resume-work](resume-work/SKILL.md) | `/resume-work` | Làm tiếp việc dở dang với ít token nhất |
 
 Mỗi skill là một thư mục con có file `SKILL.md`:
 

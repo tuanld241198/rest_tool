@@ -31,8 +31,20 @@ Làm các bước này TRƯỚC khi sửa file đầu tiên của yêu cầu.
      origin/dev): **dừng lại, báo người dùng**, không tự reset/merge dev.
    - `git switch dev` thất bại vì còn thay đổi chưa commit: xử lý theo bước 1 trước.
    - `<ten-ngan>`: chữ thường không dấu, nối bằng `-`, mô tả yêu cầu (ví dụ `claude/20261201-tim-kiem-body`).
-3. Ghi vào `work/CURRENT.md` theo `work/TEMPLATE.md`: task, mục tiêu, kế hoạch, và dòng
+3. **Bắt buộc tra CodeGraph trước khi sửa code** (bỏ qua chỉ khi yêu cầu không đụng file `.rs`,
+   ví dụ chỉ sửa tài liệu/script — ghi rõ "không đụng code Rust" vào `work/CURRENT.md`):
+   ```powershell
+   pwsh -NoProfile -File scripts/codegraph-sync.ps1
+   codegraph explore "<vùng code / tính năng sắp sửa>"
+   codegraph impact <symbol sắp sửa>        # mỗi hàm/struct/trait định sửa
+   codegraph affected <file sắp sửa>         # test nào cần chạy lại
+   ```
+   `codegraph` không có trong PATH thì dùng `& "$env:LOCALAPPDATA\codegraph\current\bin\codegraph.cmd"`.
+   Ghi vào `work/CURRENT.md` mục "Phân tích CodeGraph": sync hay bỏ qua (số file/dòng), lệnh đã chạy,
+   symbol bị ảnh hưởng (số chỗ phụ thuộc), test bị ảnh hưởng, **quyết định thiết kế rút ra**.
+   "Thay đổi nhỏ" KHÔNG phải lý do để bỏ bước này.
+4. Ghi vào `work/CURRENT.md` theo `work/TEMPLATE.md`: task, mục tiêu, kế hoạch, và dòng
    `- Nhánh: claude/...`.
-4. Báo người dùng một câu: đang làm trên nhánh nào.
+5. Báo người dùng một câu: đang làm trên nhánh nào, CodeGraph cho thấy gì quan trọng.
 
-Từ đây làm việc thoải mái trên nhánh này (commit, push nhánh). Xong việc thì dùng skill `/tao-pr`.
+Từ đây làm việc thoải mái trên nhánh này (commit, push nhánh). Xong việc thì dùng skill `/ket-thuc`.

@@ -23,4 +23,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 23:40 | - | git | Claude chỉ làm trên nhánh: hook reference-transaction + pre-push chặn main/master khi có CLAUDECODE; chuyển sang dev; thử đủ ca trong bản clone tạm | - | 31528ed
 2026-12-01 00:10 | - | quy trình PR | mỗi yêu cầu một nhánh claude/... từ origin/dev, xong thì PR vào dev; hook chặn thêm dev; skill /bat-dau, /tao-pr; mẫu PR | thử hook trong clone tạm OK | PR #1 (merged 878feb0)
 2026-12-01 01:00 | 004d | JSON | nhánh claude/20261201-json-dep-mau-key (c3f39b0): tự định dạng JSON body + tô màu JSON | full PASS 91 test | PR chưa tạo
-2026-12-01 01:45 | - | pull dev trước | nhánh claude/20261201-pull-dev-truoc: /bat-dau pull --ff-only dev rồi tách nhánh; hook cho phép dev tiến lên đúng origin/dev, còn lại vẫn chặn; /tao-pr ưu tiên gh | thử hook clone tạm OK | (PR vào dev)
+2026-12-01 01:45 | - | pull dev trước | nhánh claude/20261201-pull-dev-truoc: /bat-dau pull --ff-only dev rồi tách nhánh; hook cho phép dev tiến lên đúng origin/dev, còn lại vẫn chặn; /tao-pr ưu tiên gh | thử hook clone tạm OK | be8f1c8
+2026-12-01 02:00 | - | CodeGraph + bỏ tạo PR | cùng nhánh: /bat-dau bắt buộc CodeGraph (ghi CURRENT.md); /tao-pr → /ket-thuc (verify, report, commit, push; KHÔNG tạo PR, người dùng tự tạo); CLAUDE.md | - | (push nhánh)

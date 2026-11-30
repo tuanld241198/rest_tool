@@ -13,4 +13,8 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 11:35 | 002 | curl cli | rt to-curl, rt from-curl + 4 test | full PASS (1.8 MB, 7.98 MB RAM) | fccdd5b
 2026-11-30 11:50 | - | RAM-first | CLAUDE.md: mục "Ưu tiên số 1: RAM" theo yêu cầu người dùng | - | -
 2026-11-30 12:05 | 003 | collection core | core/src/collection.rs + 11 test (1000 req = 384 KB, 65 ms) | test PASS | -
-2026-11-30 12:15 | 003 | rt col | cli/src/col.rs 9 lệnh + 2 test e2e; siết ngân sách 3 MB / 12 MB | full PASS (1.98 MB, ~8 MB RAM) | (commit task 003)
+2026-11-30 12:15 | 003 | rt col | cli/src/col.rs 9 lệnh + 2 test e2e; siết ngân sách 3 MB / 12 MB | full PASS (1.98 MB, ~8 MB RAM) | 27838b8
+2026-11-30 12:45 | 004 | app core | crates/app: state.rs (11 test), worker.rs lười, ui.rs, config.rs | test PASS | -
+2026-11-30 12:55 | 004 | font | phát hiện font egui thiếu chữ Việt → fonts.rs nạp font hệ thống (verdana trước), 3 test | test PASS | -
+2026-11-30 13:10 | 004 | RAM GUI | bench-gui.ps1; glow ~105 MB (driver AMD 60 MB); wgpu thử 316-339 MB → gỡ; ngân sách GUI 8/130/125 | - | -
+2026-11-30 13:20 | 004 | nhìn UI | chụp cửa sổ thật; sửa thanh trên (nút bị đẩy ra ngoài) + panel response quá thấp | full PASS, 70 test | (commit task 004)

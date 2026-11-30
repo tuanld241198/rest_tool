@@ -1,5 +1,8 @@
 {
   "rt_binary_max_mb": 3,
   "rt_peak_ram_max_mb": 12,
-  "bench_requests": 5000
+  "bench_requests": 5000,
+  "gui_binary_max_mb": 8,
+  "gui_ws_max_mb": 130,
+  "gui_private_max_mb": 125
 }

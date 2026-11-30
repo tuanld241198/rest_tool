@@ -22,6 +22,8 @@ $steps = @(
 )
 if (-not $Quick) {
     $steps += @{ name = 'bench'; run = { & "$PSScriptRoot/bench-mem.ps1" } }
+    # Mở cửa sổ app vài giây để đo RAM GUI; trên CI tự in SKIPPED.
+    $steps += @{ name = 'bench-gui'; run = { & "$PSScriptRoot/bench-gui.ps1" } }
 }
 
 $results = @()

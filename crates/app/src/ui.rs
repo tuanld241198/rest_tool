@@ -10,9 +10,10 @@ use eframe::egui::{
 use rest_tool_core::{Item, ItemId};
 
 use crate::config;
-use crate::state::{AppState, Dialog, HeaderRow, METHODS, ResponseState};
+use crate::state::{AppState, Dialog, HeaderRow, MAX_MATCHES, METHODS, ResponseState, Search};
 use crate::theme::{self, Palette};
 use crate::worker::Worker;
+use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
 
 pub struct App {
     pub state: AppState,
@@ -133,10 +134,11 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
 }
 
 fn shortcuts(ui: &Ui, s: &mut AppState) {
-    let (save, send) = ui.input(|i| {
+    let (save, send, find) = ui.input(|i| {
         (
             i.modifiers.command && i.key_pressed(Key::S),
             i.modifiers.command && i.key_pressed(Key::Enter),
+            i.modifiers.command && i.key_pressed(Key::F),
         )
     });
     if save {
@@ -144,6 +146,13 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
     }
     if send {
         s.send();
+    }
+    // Ctrl+F: mở tìm kiếm trong response body (chuyển sang tab Body, đặt con trỏ vào ô tìm).
+    if find && matches!(s.response, ResponseState::Done(_)) {
+        s.search.open = true;
+        s.search.scroll_pending = !s.search.matches.is_empty();
+        ui.data_mut(|d| d.insert_temp(Id::unique(RESPONSE_TAB_ID), ResponseTab::Body));
+        ui.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
     }
 }
 
@@ -649,7 +658,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                 });
             });
 
-            let tab_id = Id::unique("response-tab");
+            let tab_id = Id::unique(RESPONSE_TAB_ID);
             let mut tab: ResponseTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut tab, ResponseTab::Body, "Body");
@@ -658,20 +667,87 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                     ResponseTab::Headers,
                     format!("Headers ({})", v.headers.len()),
                 );
+                if tab == ResponseTab::Body && !s.search.open {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Tìm (Ctrl+F)").clicked() {
+                            s.search.open = true;
+                            ui.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
+                        }
+                    });
+                }
             });
             ui.data_mut(|d| d.insert_temp(tab_id, tab));
 
+            if tab == ResponseTab::Body && s.search.open {
+                s.search.refresh(&v.body, s.response_gen);
+                search_bar(ui, &mut s.search, &p);
+            }
+
+            let mut scrolled = false;
             ScrollArea::both()
                 .id_salt("response-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| match tab {
                     ResponseTab::Body => {
+                        let search = &s.search;
+                        let active = search.open && !search.matches.is_empty();
+                        let (hl, hl_current) = if p.text == theme::DARK.text {
+                            (
+                                Color32::from_rgb(70, 62, 20),
+                                Color32::from_rgb(180, 110, 20),
+                            )
+                        } else {
+                            (
+                                Color32::from_rgb(255, 240, 170),
+                                Color32::from_rgb(255, 176, 60),
+                            )
+                        };
+                        let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                            let text = buf.as_str();
+                            let font = egui::TextStyle::Monospace.resolve(ui.style());
+                            let color = ui.visuals().text_color();
+                            let fmt = |bg: Color32| TextFormat {
+                                font_id: font.clone(),
+                                color,
+                                background: bg,
+                                ..Default::default()
+                            };
+                            let mut job = LayoutJob::default();
+                            job.wrap.max_width = wrap;
+                            let mut pos = 0;
+                            if active {
+                                for (i, &(start, end)) in search.matches.iter().enumerate() {
+                                    if start < pos || end > text.len() {
+                                        continue;
+                                    }
+                                    job.append(&text[pos..start], 0.0, fmt(Color32::TRANSPARENT));
+                                    let bg = if i == search.current { hl_current } else { hl };
+                                    job.append(&text[start..end], 0.0, fmt(bg));
+                                    pos = end;
+                                }
+                            }
+                            job.append(&text[pos..], 0.0, fmt(Color32::TRANSPARENT));
+                            ui.painter().layout_job(job)
+                        };
                         let mut text: &str = &v.body;
-                        ui.add(
-                            TextEdit::multiline(&mut text)
-                                .code_editor()
-                                .desired_width(f32::INFINITY),
-                        );
+                        let out = TextEdit::multiline(&mut text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .layouter(&mut layouter)
+                            .show(ui);
+                        if active
+                            && search.scroll_pending
+                            && let Some(&(start, _)) = search.matches.get(search.current)
+                        {
+                            let ci = v.body[..start].chars().count();
+                            let rect = out
+                                .galley
+                                .pos_from_cursor(CCursor::new(ci))
+                                .translate(out.galley_pos.to_vec2())
+                                .expand(24.0);
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            scrolled = true;
+                        }
                     }
                     ResponseTab::Headers => {
                         egui::Grid::new("resp-headers")
@@ -687,12 +763,98 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                     }
                 });
 
+            if scrolled {
+                s.search.scroll_pending = false;
+            }
             if let Some(text) = copy {
                 ui.ctx().copy_text(text);
                 s.info("Đã chép body");
             }
         }
     }
+}
+
+const RESPONSE_TAB_ID: &str = "response-tab";
+const SEARCH_ID: &str = "search-input";
+
+/// Thanh tìm kiếm: ô nhập, số kết quả, Trước/Sau, phân biệt hoa thường, Đóng.
+/// Enter = kế tiếp, Shift+Enter = trước, Esc = đóng.
+fn search_bar(ui: &mut Ui, search: &mut Search, p: &Palette) {
+    let id = Id::unique(SEARCH_ID);
+    let (enter, shift, esc) = ui.input(|i| {
+        (
+            i.key_pressed(Key::Enter),
+            i.modifiers.shift,
+            i.key_pressed(Key::Escape),
+        )
+    });
+    Frame::new()
+        .fill(p.bar_bg)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    TextEdit::singleline(&mut search.query)
+                        .id(id)
+                        .hint_text("Tìm trong body…")
+                        .desired_width(260.0),
+                );
+                // Ô text một dòng mất focus khi nhấn Enter/Esc: xử lý phím rồi giữ focus lại.
+                if resp.lost_focus() {
+                    if esc {
+                        search.close();
+                        return;
+                    }
+                    if enter {
+                        if shift {
+                            search.prev()
+                        } else {
+                            search.next()
+                        }
+                        resp.request_focus();
+                    }
+                }
+
+                let label = if search.query.is_empty() {
+                    String::new()
+                } else if search.matches.is_empty() {
+                    "Không thấy".to_string()
+                } else if search.matches.len() >= MAX_MATCHES {
+                    format!("{}/{}+", search.current + 1, search.matches.len())
+                } else {
+                    format!("{}/{}", search.current + 1, search.matches.len())
+                };
+                let color = if !search.query.is_empty() && search.matches.is_empty() {
+                    p.error
+                } else {
+                    p.weak
+                };
+                ui.label(RichText::new(label).color(color));
+
+                let has = !search.matches.is_empty();
+                if ui
+                    .add_enabled(has, egui::Button::new("Trước"))
+                    .on_hover_text("Shift+Enter")
+                    .clicked()
+                {
+                    search.prev();
+                }
+                if ui
+                    .add_enabled(has, egui::Button::new("Sau"))
+                    .on_hover_text("Enter")
+                    .clicked()
+                {
+                    search.next();
+                }
+                ui.toggle_value(&mut search.case_sensitive, "Aa")
+                    .on_hover_text("Phân biệt chữ hoa/thường");
+                if ui.button("Đóng").on_hover_text("Esc").clicked() {
+                    search.close();
+                }
+            });
+        });
 }
 
 fn reason(code: u16) -> &'static str {
@@ -842,7 +1004,16 @@ mod tests {
 
     use super::*;
 
-    fn frame(ctx: &egui::Context, s: &mut AppState, events: Vec<Event>) {
+    fn frame(ctx: &egui::Context, s: &mut AppState, mut events: Vec<Event>) {
+        // Như winit: báo phím bổ trợ (Ctrl/Shift) đang giữ bằng ModifiersChanged trước phím.
+        let modifiers = events
+            .iter()
+            .find_map(|e| match e {
+                Event::Key { modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or_default();
+        events.insert(0, Event::ModifiersChanged(modifiers));
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
             events,
@@ -929,6 +1100,74 @@ mod tests {
         s.dialog = None;
         s.response = ResponseState::Failed("hết giờ".into());
         frame(&ctx, &mut s, vec![]);
+    }
+
+    fn key(k: Key, modifiers: egui::Modifiers) -> Event {
+        Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// Luồng thật: Ctrl+F → gõ từ khoá → Enter (kế tiếp) → Shift+Enter (trước) → Esc (đóng).
+    #[test]
+    fn ctrl_f_searches_response_body() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "application/json")],
+                body: r#"[{"tên":"Hà Nội"},{"tên":"HÀ NỘI"},{"tên":"Huế"}]"#.into(),
+                size_bytes: 10,
+                elapsed_ms: 1,
+            }),
+        );
+        frame(&ctx, &mut s, vec![]);
+        assert!(!s.search.open);
+
+        frame(&ctx, &mut s, vec![key(Key::F, egui::Modifiers::COMMAND)]);
+        assert!(s.search.open, "Ctrl+F phải mở thanh tìm kiếm");
+        frame(&ctx, &mut s, vec![]);
+        assert!(
+            ctx.memory(|m| m.has_focus(Id::unique(SEARCH_ID))),
+            "ô tìm phải có focus"
+        );
+
+        frame(&ctx, &mut s, vec![Event::Text("hà nội".into())]);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.search.query, "hà nội");
+        assert_eq!(s.search.matches.len(), 2, "không phân biệt hoa thường");
+        assert_eq!(s.search.current, 0);
+
+        frame(&ctx, &mut s, vec![key(Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(s.search.current, 1, "Enter sang kết quả kế");
+        frame(&ctx, &mut s, vec![]);
+        assert!(
+            ctx.memory(|m| m.has_focus(Id::unique(SEARCH_ID))),
+            "sau Enter vẫn giữ focus để nhấn tiếp"
+        );
+        frame(&ctx, &mut s, vec![key(Key::Enter, egui::Modifiers::SHIFT)]);
+        assert_eq!(s.search.current, 0, "Shift+Enter về kết quả trước");
+
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        frame(&ctx, &mut s, vec![]);
+        assert!(!s.search.open, "Esc đóng thanh tìm kiếm");
+    }
+
+    #[test]
+    fn ctrl_f_without_response_does_nothing() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        frame(&ctx, &mut s, vec![key(Key::F, egui::Modifiers::COMMAND)]);
+        assert!(!s.search.open);
     }
 
     #[test]

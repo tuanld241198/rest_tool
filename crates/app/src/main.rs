@@ -28,6 +28,10 @@ fn main() -> eframe::Result {
             state.select(id);
         }
     }
+    if let Ok(q) = std::env::var("RT_GUI_SEARCH") {
+        state.search.open = true;
+        state.search.query = q;
+    }
     if let Ok(dark) = std::env::var("RT_GUI_DARK") {
         state.dark_mode = dark == "1";
     }

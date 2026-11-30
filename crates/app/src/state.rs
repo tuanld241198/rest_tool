@@ -130,6 +130,106 @@ impl ResponseView {
     }
 }
 
+/// Số chỗ khớp tối đa được ghi nhận (đủ dùng, và giữ RAM nhỏ với body lớn).
+pub const MAX_MATCHES: usize = 10_000;
+
+/// Tìm mọi vị trí (byte đầu, byte cuối) của `query` trong `text`, không chồng lấn.
+/// Không phân biệt hoa thường thì so từng ký tự đã hạ chữ thường, không tạo bản sao của `text`.
+pub fn find_matches(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    if case_sensitive {
+        for (start, m) in text.match_indices(query) {
+            out.push((start, start + m.len()));
+            if out.len() >= MAX_MATCHES {
+                break;
+            }
+        }
+        return out;
+    }
+
+    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let q: Vec<char> = query.chars().map(fold).collect();
+    let mut skip_until = 0;
+    for (start, first) in text.char_indices() {
+        if start < skip_until || fold(first) != q[0] {
+            continue;
+        }
+        let mut end = start;
+        let mut ok = true;
+        let mut chars = text[start..].char_indices();
+        for want in &q {
+            match chars.next() {
+                Some((off, c)) if fold(c) == *want => end = start + off + c.len_utf8(),
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            out.push((start, end));
+            skip_until = end;
+            if out.len() >= MAX_MATCHES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Thanh tìm kiếm trong response body (Ctrl+F).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Search {
+    pub open: bool,
+    pub query: String,
+    pub case_sensitive: bool,
+    pub matches: Vec<(usize, usize)>,
+    /// Chỉ số chỗ khớp đang chọn trong `matches`.
+    pub current: usize,
+    /// Cần cuộn tới chỗ khớp hiện tại ở khung hình kế tiếp.
+    pub scroll_pending: bool,
+    /// Kết quả hiện tại được tính cho (query, case_sensitive, response_gen) nào.
+    computed_for: Option<(String, bool, u64)>,
+}
+
+impl Search {
+    pub fn next(&mut self) {
+        if !self.matches.is_empty() {
+            self.current = (self.current + 1) % self.matches.len();
+            self.scroll_pending = true;
+        }
+    }
+
+    pub fn prev(&mut self) {
+        if !self.matches.is_empty() {
+            self.current = (self.current + self.matches.len() - 1) % self.matches.len();
+            self.scroll_pending = true;
+        }
+    }
+
+    /// Tính lại chỗ khớp nếu query, tuỳ chọn hoặc response đã đổi.
+    pub fn refresh(&mut self, body: &str, response_gen: u64) {
+        let key = (self.query.clone(), self.case_sensitive, response_gen);
+        if self.computed_for.as_ref() == Some(&key) {
+            return;
+        }
+        self.matches = find_matches(body, &self.query, self.case_sensitive);
+        self.matches.shrink_to_fit();
+        self.current = 0;
+        self.scroll_pending = !self.matches.is_empty();
+        self.computed_for = Some(key);
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.matches = Vec::new();
+        self.computed_for = None;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResponseState {
     None,
@@ -187,6 +287,10 @@ pub struct AppState {
     pub outbox: Vec<(u64, RequestSpec)>,
     /// Giao diện tối (mặc định sáng).
     pub dark_mode: bool,
+    /// Tìm kiếm trong response body.
+    pub search: Search,
+    /// Tăng mỗi khi có response mới, để tìm kiếm biết phải tính lại.
+    pub response_gen: u64,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -205,6 +309,8 @@ impl AppState {
             dialog: None,
             outbox: Vec::new(),
             dark_mode: false,
+            search: Search::default(),
+            response_gen: 0,
             in_flight: None,
             next_job: 1,
         }
@@ -384,6 +490,7 @@ impl AppState {
             return;
         }
         self.in_flight = None;
+        self.response_gen += 1;
         self.response = match result {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
@@ -676,6 +783,58 @@ mod tests {
         assert_eq!(names, ["/ (gốc)", "Users", "Users / Admin"]);
         s.move_into(ping, Some(users));
         assert_eq!(s.collection.locate(ping).unwrap().0, Some(users));
+    }
+
+    #[test]
+    fn find_matches_case_sensitive_and_not() {
+        let text = "Hà Nội, HÀ NỘI, hà nội; abcABC";
+        assert_eq!(find_matches(text, "Hà", true), vec![(0, 3)]);
+        let all = find_matches(text, "hà nội", false);
+        assert_eq!(all.len(), 3);
+        for (s, e) in &all {
+            assert!(text[*s..*e].to_lowercase() == "hà nội", "{}", &text[*s..*e]);
+        }
+        assert_eq!(find_matches(text, "abc", false).len(), 2);
+        assert_eq!(find_matches(text, "abc", true).len(), 1);
+        assert!(find_matches(text, "", false).is_empty());
+        assert!(find_matches(text, "không có", false).is_empty());
+    }
+
+    #[test]
+    fn find_matches_does_not_overlap_and_is_capped() {
+        assert_eq!(find_matches("aaaa", "aa", false), vec![(0, 2), (2, 4)]);
+        assert_eq!(find_matches("aaaa", "aa", true), vec![(0, 2), (2, 4)]);
+        let big = "x".repeat(MAX_MATCHES + 50);
+        assert_eq!(find_matches(&big, "x", false).len(), MAX_MATCHES);
+        assert_eq!(find_matches(&big, "X", false).len(), MAX_MATCHES);
+    }
+
+    #[test]
+    fn search_navigation_wraps_and_recomputes_on_new_response() {
+        let mut s = Search {
+            query: "a".into(),
+            ..Default::default()
+        };
+        s.refresh("a-b-a-a", 1);
+        assert_eq!(s.matches.len(), 3);
+        assert!(s.scroll_pending);
+        s.prev();
+        assert_eq!(s.current, 2);
+        s.next();
+        assert_eq!(s.current, 0);
+
+        // Cùng query, cùng response: không tính lại (giữ vị trí hiện tại).
+        s.next();
+        s.refresh("a-b-a-a", 1);
+        assert_eq!(s.current, 1);
+
+        // Response mới: tính lại từ đầu.
+        s.refresh("bbb a", 2);
+        assert_eq!(s.matches, vec![(4, 5)]);
+        assert_eq!(s.current, 0);
+
+        s.close();
+        assert!(!s.open && s.matches.is_empty());
     }
 
     #[test]

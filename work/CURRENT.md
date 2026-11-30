@@ -2,8 +2,8 @@
 
 - Task: (không có)
 - Trạng thái: idle
-- Cập nhật: 2026-11-30 23:00
-- Gốc: main @ (commit 004c)
+- Cập nhật: 2026-11-30 23:40
+- Gốc: dev @ (commit "Chặn Claude thay đổi main/master")
 
 ## Mục tiêu
 
@@ -11,22 +11,23 @@
 
 ## Bước tiếp theo
 
-Người dùng đang test GUI. App họ đang mở (PID 28032, bản 004b) chưa có Ctrl+F: cần đóng và mở lại.
-Sau khi họ đóng app: chạy verify.ps1 đầy đủ (không cần CARGO_TARGET_DIR).
+Chờ người dùng tạo repo rỗng public github.com/tuanld241198/rest_tool (connector GitHub không có quyền
+tạo repo, 403). Sau đó: `git remote add origin https://github.com/tuanld241198/rest_tool.git`,
+`git push -u origin dev`. KHÔNG push main (hook pre-push chặn). Khuyên bật branch protection cho main.
 
 ## Quyết định đã chốt
 
-- GUI egui + glow; theme sáng mặc định; chụp màn hình bằng PrintWindow.
-- Tìm kiếm body: không nhân đôi body trong RAM, tối đa 10.000 chỗ khớp.
-- Ngân sách: rt 3 MB / 12 MB; GUI 8 MB / WS 130 MB / private 125 MB.
-- Trước khi commit: xem `git status` và chỉ add file của task (đã từng lỡ commit dev-cycle-kit.zip của người dùng).
+- Claude chỉ làm trên nhánh dev/nhánh tính năng; hook reference-transaction + pre-push chặn main/master
+  (chỉ khi có CLAUDECODE). Đã thử trong bản clone tạm: commit, commit --no-verify, merge ff/no-ff,
+  cherry-pick, reset, update-ref, push dev:main đều bị chặn; người dùng làm được tất cả.
+- Trước khi commit: xem git status, chỉ add file của task.
 
 ## File đã đụng
 
 ## Verify gần nhất
 
-004c: quick PASS 78 test; bench-mem OK; bench-gui OK (target/preview).
+8c911be: quick PASS 78 test (thay đổi lần này không đụng code Rust).
 
 ## Chờ người dùng
 
-Phản hồi về giao diện và Ctrl+F; quyết định có thử renderer CPU không.
+Tạo repo GitHub rỗng; phản hồi về GUI (Ctrl+F, giao diện sáng).

@@ -19,6 +19,22 @@ càng tiết kiệm càng tốt. Quy tắc:
 - GUI: backend `glow`, không bật accesskit, chỉ vẽ lại khi có input/sự kiện (không vẽ liên tục),
   font mặc định, một luồng worker cho mạng thay vì runtime đa luồng.
 
+## Nhánh git: Claude không bao giờ đụng main/master
+
+Người dùng yêu cầu (2026-11-30): Claude chỉ làm việc trên nhánh (mặc định `dev`, hoặc nhánh tính năng
+tách từ `dev`). **Không** commit, merge, reset, rebase hay push vào `main`/`master`. Đưa code vào
+`main` là việc của người dùng (qua pull request hoặc tự merge).
+
+- Trước khi sửa code: kiểm tra `git branch --show-current`; nếu đang ở `main`/`master` thì
+  `git switch dev` (hoặc tạo nhánh mới) trước.
+- Chặn bằng máy, không chỉ bằng luật: `scripts/git-hooks/reference-transaction` từ chối mọi thay đổi
+  `refs/heads/main|master` khi có biến `CLAUDECODE` (Claude Code luôn đặt biến này; người dùng không bị
+  chặn). `--no-verify` không bỏ qua được hook này. `scripts/git-hooks/pre-push` chặn push lên
+  main/master. Bật bằng `git config core.hooksPath scripts/git-hooks` (cấu hình local, mỗi bản clone
+  mới phải chạy lại).
+- Không sửa, xoá hay vô hiệu hoá `scripts/git-hooks/` và không đổi `core.hooksPath`.
+- Nên bật thêm branch protection cho `main` trên GitHub (chặn từ phía server).
+
 ## Cấu trúc
 
 - `crates/core` — toàn bộ logic (HTTP, WS, Socket.IO, model). Không phụ thuộc giao diện.

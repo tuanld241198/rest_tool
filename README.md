@@ -35,4 +35,10 @@ Mọi lệnh in JSON. Xem `rt --help`, `rt col --help`.
 ## Phát triển
 
 Xem `CLAUDE.md` (quy tắc, định nghĩa "xong"), `docs/ROADMAP.md`, `reports/`.
+
+Sau khi clone, bật git hook (chặn Claude commit/push vào `main`/`master`; không ảnh hưởng người):
+
+```powershell
+git config core.hooksPath scripts/git-hooks
+```
 Kiểm tra toàn bộ: `pwsh -NoProfile -File scripts/verify.ps1`.

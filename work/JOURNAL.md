@@ -19,4 +19,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 13:10 | 004 | RAM GUI | bench-gui.ps1; glow ~105 MB (driver AMD 60 MB); wgpu thử 316-339 MB → gỡ; ngân sách GUI 8/130/125 | - | -
 2026-11-30 13:20 | 004 | nhìn UI | chụp cửa sổ thật; sửa thanh trên (nút bị đẩy ra ngoài) + panel response quá thấp | full PASS, 70 test | c3d3b59
 2026-11-30 22:20 | 004b | giao diện sáng | theme.rs (sáng mặc định, nút sáng/tối), hàng request tự vẽ, nút Gửi màu nhấn, pill status, status bar; sửa ô header bị co (Grid) và vạch đen (clear_color) | quick PASS 73 test, bench OK | 726b19e
-2026-11-30 22:55 | 004c | Ctrl+F | tìm trong response body: tô sáng, n/m, Enter/Shift+Enter, Aa, Esc, tự cuộn; find_matches không nhân đôi body; 5 test | quick PASS 78 test, bench OK | (commit 004c)
+2026-11-30 22:55 | 004c | Ctrl+F | tìm trong response body: tô sáng, n/m, Enter/Shift+Enter, Aa, Esc, tự cuộn; find_matches không nhân đôi body; 5 test | quick PASS 78 test, bench OK | 8c911be
+2026-11-30 23:40 | - | git | Claude chỉ làm trên nhánh: hook reference-transaction + pre-push chặn main/master khi có CLAUDECODE; chuyển sang dev; thử đủ ca trong bản clone tạm | - | (commit trên dev)

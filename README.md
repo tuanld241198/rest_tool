@@ -36,7 +36,8 @@ Mọi lệnh in JSON. Xem `rt --help`, `rt col --help`.
 
 Xem `CLAUDE.md` (quy tắc, định nghĩa "xong"), `docs/ROADMAP.md`, `reports/`.
 
-Sau khi clone, bật git hook (chặn Claude commit/push vào `main`/`master`; không ảnh hưởng người):
+Claude làm mỗi yêu cầu trên một nhánh `claude/...` riêng và mở pull request vào `dev` để bạn review.
+Sau khi clone, bật git hook (chặn Claude commit/push vào `dev`/`main`/`master`; không ảnh hưởng bạn):
 
 ```powershell
 git config core.hooksPath scripts/git-hooks

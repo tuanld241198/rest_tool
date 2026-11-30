@@ -19,6 +19,11 @@
 
 (MỘT hành động cụ thể: lệnh cần chạy hoặc file:dòng cần sửa. Đủ để làm tiếp mà không đọc gì thêm.)
 
+## Phân tích CodeGraph
+
+(sync/bỏ qua + số file/dòng; lệnh đã chạy; symbol bị ảnh hưởng; test bị ảnh hưởng; quyết định rút ra.
+Hoặc: "không đụng code Rust".)
+
 ## Quyết định đã chốt
 
 (Những gì không cần xem lại hay hỏi lại khi tiếp tục.)

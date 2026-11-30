@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use rest_tool_core::{Header, HttpClient, RequestSpec};
+use rest_tool_core::{Header, HttpClient, RequestSpec, parse_curl, to_curl};
 use serde_json::json;
 
 #[derive(Parser)]
@@ -41,6 +41,28 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         repeat: u32,
     },
+    /// Chuyển request (JSON RequestSpec) thành lệnh curl: in {"curl": "..."}
+    ToCurl {
+        /// File JSON; bỏ trống hoặc "-" thì đọc từ stdin
+        file: Option<String>,
+    },
+    /// Chuyển lệnh curl thành request: in {"request": {...}, "warnings": [...]}
+    FromCurl {
+        /// Lệnh curl; bỏ trống hoặc "-" thì đọc từ stdin
+        command: Option<String>,
+    },
+}
+
+/// Đọc đối số, hoặc stdin khi đối số trống hay là "-".
+fn arg_or_stdin(arg: Option<String>) -> Result<String> {
+    match arg.as_deref() {
+        None | Some("-") => {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).context("đọc stdin")?;
+            Ok(s)
+        }
+        Some(v) => Ok(v.to_string()),
+    }
 }
 
 fn main() -> ExitCode {
@@ -87,6 +109,30 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 send_repeated(&client, &spec, repeat).await
             }
+        }
+        Command::ToCurl { file } => {
+            let raw = match file.as_deref() {
+                None | Some("-") => arg_or_stdin(None)?,
+                Some(path) => {
+                    std::fs::read_to_string(path).with_context(|| format!("đọc file {path}"))?
+                }
+            };
+            let spec: RequestSpec =
+                serde_json::from_str(&raw).context("JSON không đúng dạng RequestSpec")?;
+            println!("{}", json!({ "curl": to_curl(&spec) }));
+            Ok(())
+        }
+        Command::FromCurl { command } => {
+            let raw = arg_or_stdin(command)?;
+            let parsed = parse_curl(&raw)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "request": parsed.spec,
+                    "warnings": parsed.warnings,
+                }))?
+            );
+            Ok(())
         }
     }
 }

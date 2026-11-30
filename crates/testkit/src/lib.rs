@@ -33,6 +33,8 @@ impl MockServer {
 /// - `GET  /headers`        → JSON các header nhận được
 /// - `GET  /status/{code}`  → trả về đúng mã trạng thái đó
 /// - `GET  /slow/{ms}`      → chờ `ms` mili giây rồi trả `done`
+/// - `ANY  /inspect...`     → JSON mô tả đúng request nhận được:
+///   `{"method", "uri", "headers": [[tên, giá trị], ...], "body"}` (giữ thứ tự header)
 pub fn http_server() -> MockServer {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -62,6 +64,31 @@ fn router() -> Router {
         .route("/headers", get(headers))
         .route("/status/{code}", get(status))
         .route("/slow/{ms}", get(slow))
+        .route("/inspect", any(inspect))
+        .route("/inspect/{*rest}", any(inspect))
+}
+
+async fn inspect(
+    m: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    let headers: Vec<[String; 2]> = headers
+        .iter()
+        .map(|(k, v)| {
+            [
+                k.to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            ]
+        })
+        .collect();
+    axum::Json(serde_json::json!({
+        "method": m.to_string(),
+        "uri": uri.to_string(),
+        "headers": headers,
+        "body": String::from_utf8_lossy(&body),
+    }))
 }
 
 async fn echo(headers: HeaderMap, body: Bytes) -> impl IntoResponse {

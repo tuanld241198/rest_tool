@@ -7,4 +7,7 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 10:40 | - | hook Stop | bật hook trong .claude/settings.json | - | e79005c
 2026-11-30 10:50 | - | CodeGraph | cài CLI, index dự án, skill /codegraph-update | - | f38f262
 2026-11-30 10:55 | - | CodeGraph | bỏ MCP + prompt hook, thêm scripts/codegraph-sync.ps1 (ngưỡng 200 dòng / 5 file) | - | (chưa commit)
-2026-11-30 11:00 | - | nhật ký | work/CURRENT.md + JOURNAL.md, hook SessionStart/PostToolUse/Stop, skill /resume-work | giả lập sự cố OK | (chưa commit)
+2026-11-30 11:00 | - | nhật ký | work/CURRENT.md + JOURNAL.md, hook SessionStart/PostToolUse/Stop, skill /resume-work | giả lập sự cố OK | 744b103
+2026-11-30 11:15 | 002 | tài liệu | ADR 0002 egui, ADR 0003 collection 1 file, task 002-004, ROADMAP | - | -
+2026-11-30 11:25 | 002 | curl core | core/src/curl.rs to_curl + parse_curl (bash, cmd), testkit /inspect, 18 test gồm curl thật | test PASS | -
+2026-11-30 11:35 | 002 | curl cli | rt to-curl, rt from-curl + 4 test | full PASS (1.8 MB, 7.98 MB RAM) | (commit task 002)

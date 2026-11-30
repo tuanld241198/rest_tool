@@ -3,10 +3,12 @@
 //! Mọi tính năng (HTTP, WebSocket, Socket.IO) nằm ở đây để CLI và GUI
 //! dùng chung, và để test tự động được mà không cần giao diện.
 
+pub mod curl;
 pub mod error;
 pub mod http;
 pub mod model;
 
+pub use curl::{CurlError, ParsedCurl, parse_curl, to_curl};
 pub use error::Error;
 pub use http::HttpClient;
 pub use model::{Header, RequestSpec, ResponseData};

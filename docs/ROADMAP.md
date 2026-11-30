@@ -3,10 +3,14 @@
 | # | Task | Trạng thái |
 |---|------|-----------|
 | 001 | [HTTP request cơ bản + CLI `rt send`](tasks/001-http-request.md) | Xong — [report](../reports/001-http-request.md) |
-| 002 | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
-| 003 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
-| 004 | Collection: lưu/chạy nhiều request từ file (`rt run`) | Chưa làm |
-| 005 | Biến môi trường (`{{base_url}}`) cho collection | Chưa làm |
-| 006 | ADR chọn GUI (egui / iced / khác) + khung `crates/app` | Chưa làm |
+| 002 | [Chuyển request ↔ lệnh curl](tasks/002-curl.md) | Xong — [report](../reports/002-curl.md) |
+| 003 | [Gom request theo thư mục (collection, 1 file JSON)](tasks/003-collections.md) | Chưa làm |
+| 004 | [Giao diện egui](tasks/004-gui.md) | Chưa làm |
+| 005 | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
+| 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
+| 007 | Biến môi trường (`{{base_url}}`) cho collection | Chưa làm |
+
+Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.
+Quyết định kỹ thuật: [ADR 0002 egui](adr/0002-gui-egui.md), [ADR 0003 collection 1 file](adr/0003-collection-format.md).
 
 Mỗi task cần một file trong `docs/tasks/` có tiêu chí chấp nhận trước khi bắt đầu.

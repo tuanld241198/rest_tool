@@ -45,6 +45,8 @@ Làm các bước này TRƯỚC khi sửa file đầu tiên của yêu cầu.
    "Thay đổi nhỏ" KHÔNG phải lý do để bỏ bước này.
 4. Ghi vào `work/CURRENT.md` theo `work/TEMPLATE.md`: task, mục tiêu, kế hoạch, và dòng
    `- Nhánh: claude/...`.
-5. Báo người dùng một câu: đang làm trên nhánh nào, CodeGraph cho thấy gì quan trọng.
+5. **Hiện tên nhánh cho người dùng** (người dùng yêu cầu 2026-12-01), ngay trong tin nhắn đầu tiên
+   sau khi tạo nhánh, dạng `**Nhánh: \`claude/...\`**` (tách từ dev @ <commit>), kèm một câu
+   CodeGraph cho thấy gì quan trọng (hoặc "không đụng code Rust").
 
 Từ đây làm việc thoải mái trên nhánh này (commit, push nhánh). Xong việc thì dùng skill `/ket-thuc`.

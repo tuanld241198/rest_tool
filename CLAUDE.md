@@ -30,9 +30,14 @@ Người dùng yêu cầu (2026-11-30, cập nhật 2026-12-01). Áp dụng cho 
 2. **Bắt buộc tra CodeGraph** trước khi sửa code Rust (bước 3 của `/bat-dau`), ghi kết quả vào
    `work/CURRENT.md` và report. "Thay đổi nhỏ" không phải lý do bỏ qua.
 3. **Làm việc thoải mái trên nhánh đó**: commit bao nhiêu lần cũng được, push nhánh lên `origin`.
-4. **Kết thúc** (skill `/ket-thuc`): chỉ khi verify đạt và mọi yêu cầu đã xong: report (có mục
-   "Phân tích CodeGraph" và "Gợi ý mô tả PR"), commit, push nhánh, gửi người dùng link
-   `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1`.
+4. **Kết thúc** (skill `/ket-thuc`): chỉ khi verify đạt (hoặc không cần, xem dưới) và mọi yêu cầu đã
+   xong: report (có mục "Phân tích CodeGraph" và "Gợi ý mô tả PR"), commit, push nhánh, gửi người
+   dùng link `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1`.
+   **Luôn hiện tên nhánh** cho người dùng: lúc tạo nhánh và ở dòng đầu khi kết thúc
+   (`**Nhánh: \`claude/...\`**`).
+   **Không chạy lại test khi thay đổi không ảnh hưởng logic code**, trừ khi người dùng yêu cầu:
+   `scripts/needs-verify.ps1` quyết định (chỉ đổi `*.md`, `docs/`, `reports/`, `work/`,
+   `.claude/skills/`, mẫu PR → `VERIFY: KHÔNG CẦN`). Không tự phán đoán.
 5. **Claude KHÔNG tạo pull request** (không `gh pr create`, không connector `create_pull_request`):
    người dùng tự tạo và review. Claude không merge, không commit/merge/reset/push vào `dev`,
    `main`, `master`. Có góp ý → sửa tiếp trên cùng nhánh, push lại.
@@ -117,7 +122,8 @@ Nếu không chạy được CodeGraph thì ghi rõ trong report và tiếp tụ
 
 Một task chỉ được báo là xong khi **tất cả** điều sau đúng:
 
-1. `pwsh -NoProfile -File scripts/verify.ps1` in `VERIFY: PASS` (fmt, clippy `-D warnings`, test, bench).
+1. `pwsh -NoProfile -File scripts/verify.ps1` in `VERIFY: PASS` (fmt, clippy `-D warnings`, test, bench)
+   — trừ khi `scripts/needs-verify.ps1` in `VERIFY: KHÔNG CẦN` và người dùng không yêu cầu test.
 2. Mỗi tiêu chí chấp nhận trong `docs/tasks/NNN-*.md` có ít nhất một test chứng minh.
 3. Đã viết `reports/NNN-*.md` theo `reports/TEMPLATE.md`, dán **output thật** của verify.
 4. Đã commit trên nhánh riêng và push (skill `/ket-thuc`). "Xong" nghĩa là nhánh đã lên GitHub,

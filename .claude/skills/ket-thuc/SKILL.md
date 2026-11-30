@@ -15,19 +15,31 @@ Chỉ làm khi MỌI yêu cầu của người dùng trong lượt này đã xon
    "Phân tích CodeGraph" với kết quả thật (lệnh đã chạy, symbol, test bị ảnh hưởng) thì làm bước 3
    của `/bat-dau` NGAY BÂY GIỜ (trên code hiện tại, so với `dev`), ghi kết quả, và kiểm tra lại các
    chỗ bị ảnh hưởng trước khi đi tiếp.
-3. Verify:
+3. **Quyết định có cần verify** (người dùng yêu cầu 2026-12-01: không ảnh hưởng logic code thì không
+   chạy lại test, trừ khi họ yêu cầu). Không tự phán đoán, chạy script:
    ```powershell
-   pwsh -NoProfile -File scripts/verify.ps1
+   pwsh -NoProfile -File scripts/needs-verify.ps1
    ```
-   Nếu `target\release\rest-tool.exe` đang bị app người dùng mở khoá: chạy `verify.ps1 -Quick`,
-   `bench-mem.ps1`, và `bench-gui.ps1` với `$env:CARGO_TARGET_DIR = 'target\preview'`.
-   FAIL thì sửa; không báo xong khi verify FAIL.
+   - `VERIFY: KHÔNG CẦN` (chỉ đổi tài liệu/nhật ký/report/skill) và người dùng KHÔNG yêu cầu test:
+     bỏ qua verify, ghi vào report và báo người dùng "không chạy test vì chỉ đổi tài liệu" kèm
+     danh sách file script in ra.
+   - `VERIFY: CẦN`, hoặc người dùng yêu cầu test: chạy
+     ```powershell
+     pwsh -NoProfile -File scripts/verify.ps1
+     ```
+     Nếu `target\release\rest-tool.exe` đang bị app người dùng mở khoá: chạy `verify.ps1 -Quick`,
+     `bench-mem.ps1`, và `bench-gui.ps1` với `$env:CARGO_TARGET_DIR = 'target\preview'`.
+     FAIL thì sửa; không báo xong khi verify FAIL.
+   - Đổi git hook hoặc script khác mà test Rust không phủ được: kiểm tra riêng bằng cách hợp lý
+     (ví dụ thử hook trong bản clone tạm) và ghi lại.
 4. Viết/cập nhật report trong `reports/` — có mục **"Phân tích CodeGraph"** (nếu sửa code Rust) và
    mục **"Gợi ý mô tả PR"** theo `.github/pull_request_template.md` để người dùng chép khi tạo PR.
    Cập nhật `docs/ROADMAP.md`, `work/JOURNAL.md`.
 5. Commit: xem `git status --short`, chỉ `git add` file của yêu cầu này (không `git add -A`).
 6. Push nhánh: `git push -u origin <nhánh>`.
 7. Đặt `work/CURRENT.md` về idle, mục "Chờ người dùng": tạo PR cho nhánh `<nhánh>`.
-8. Báo người dùng: tên nhánh, tóm tắt, kết quả verify, và link để họ tự tạo PR:
+8. Báo người dùng, **dòng đầu tiên luôn là tên nhánh**, in đậm trong backtick:
+   `**Nhánh: \`claude/...\`**`. Sau đó: tóm tắt, kết quả verify (hoặc lý do không chạy test), và
+   link để họ tự tạo PR:
    `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1`
    (mô tả gợi ý nằm trong report). Có góp ý → sửa tiếp trên cùng nhánh rồi push lại.

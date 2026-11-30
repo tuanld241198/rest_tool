@@ -4,6 +4,12 @@
 - Kết quả verify: **PASS** / **FAIL**
 - Commit:
 
+## Phân tích CodeGraph (trước khi code)
+
+- Câu hỏi / lệnh đã chạy:
+- Symbol bị ảnh hưởng:
+- Quyết định rút ra:
+
 ## Đã làm
 
 - …

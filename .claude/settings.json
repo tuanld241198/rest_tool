@@ -6,9 +6,23 @@
           {
             "type": "command",
             "command": "pwsh",
-            "args": ["-NoProfile", "-File", "scripts/hooks/stop-verify.ps1"],
+            "args": [
+              "-NoProfile",
+              "-File",
+              "scripts/hooks/stop-verify.ps1"
+            ],
             "timeout": 600,
             "statusMessage": "Đang chạy verify (fmt, clippy, test)..."
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codegraph.cmd prompt-hook"
           }
         ]
       }

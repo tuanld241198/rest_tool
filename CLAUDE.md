@@ -12,6 +12,21 @@
 - `docs/tasks/` — mỗi task một file, có tiêu chí chấp nhận. `docs/adr/` — quyết định kỹ thuật.
 - `reports/` — báo cáo sau mỗi task. `scripts/` — verify, bench, hook.
 
+## Trước khi phát triển tính năng: tra CodeGraph
+
+Bắt buộc trước khi viết code cho một task hay tính năng mới (không cần với sửa lỗi chính tả, tài liệu):
+
+1. Cập nhật index: `codegraph sync` (xem skill `/codegraph-update`).
+2. Tra vùng code liên quan bằng tool MCP `codegraph_explore`, hoặc `codegraph explore "<câu hỏi>"`
+   nếu MCP chưa có trong phiên.
+3. Với mỗi symbol định sửa (hàm, struct, trait), chạy `codegraph impact <symbol>` hoặc
+   `codegraph callers <symbol>` để biết những chỗ bị ảnh hưởng, và `codegraph affected <file>`
+   để biết test nào cần chạy lại.
+4. Ghi kết quả vào mục "Phân tích CodeGraph" của report: đã hỏi gì, symbol nào bị ảnh hưởng,
+   quyết định thiết kế rút ra từ đó.
+
+Nếu không chạy được CodeGraph thì ghi rõ trong report và tiếp tục bằng cách đọc code trực tiếp.
+
 ## Định nghĩa "xong"
 
 Một task chỉ được báo là xong khi **tất cả** điều sau đúng:

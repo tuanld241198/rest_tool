@@ -23,9 +23,10 @@ càng tiết kiệm càng tốt. Quy tắc:
 
 Người dùng yêu cầu (2026-11-30). Áp dụng cho mọi yêu cầu có sửa file trong repo:
 
-1. **Bắt đầu** (skill `/bat-dau`): `git fetch origin`, tạo nhánh mới từ `origin/dev`:
-   `git switch -c claude/<yyyymmdd>-<tên-ngắn> origin/dev`. Mỗi yêu cầu một nhánh.
-   Ghi tên nhánh vào `work/CURRENT.md`.
+1. **Bắt đầu** (skill `/bat-dau`): **bắt buộc pull dev mới nhất về trước** (`git fetch origin`,
+   `git switch dev`, `git pull --ff-only origin dev`, kiểm tra `dev` == `origin/dev`), rồi tạo nhánh
+   `git switch -c claude/<yyyymmdd>-<tên-ngắn> dev`. Mỗi yêu cầu một nhánh. Pull thất bại (dev local
+   lệch) thì dừng và báo người dùng. Ghi tên nhánh vào `work/CURRENT.md`.
 2. **Làm việc thoải mái trên nhánh đó**: commit bao nhiêu lần cũng được, push nhánh lên `origin`.
 3. **Kết thúc** (skill `/tao-pr`): chỉ khi verify đạt và mọi yêu cầu của người dùng đã xong, push
    nhánh rồi **tạo pull request vào `dev`** với mô tả theo `.github/pull_request_template.md`.
@@ -37,7 +38,8 @@ Chặn bằng máy, không chỉ bằng luật:
 
 - `scripts/git-hooks/reference-transaction` từ chối mọi thay đổi `refs/heads/main|master|dev` khi có
   biến `CLAUDECODE` (Claude Code luôn đặt biến này; người dùng không bị chặn). `--no-verify` không bỏ
-  qua được. Vì vậy Claude không `git pull` vào `dev` local: luôn tách nhánh từ `origin/dev`.
+  qua được. Ngoại lệ duy nhất: `dev` được tiến lên đúng bằng `origin/dev` (fast-forward), để Claude
+  pull dev về trước khi tạo nhánh; commit/merge/reset/pull lệch vào `dev` vẫn bị chặn.
 - `scripts/git-hooks/pre-push` chặn push lên `main|master|dev`.
 - Bật bằng `git config core.hooksPath scripts/git-hooks` (cấu hình local; bản clone mới chạy lại).
 - Không sửa, xoá hay vô hiệu hoá `scripts/git-hooks/` và không đổi `core.hooksPath`.

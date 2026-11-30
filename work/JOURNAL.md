@@ -21,4 +21,6 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 22:20 | 004b | giao diện sáng | theme.rs (sáng mặc định, nút sáng/tối), hàng request tự vẽ, nút Gửi màu nhấn, pill status, status bar; sửa ô header bị co (Grid) và vạch đen (clear_color) | quick PASS 73 test, bench OK | 726b19e
 2026-11-30 22:55 | 004c | Ctrl+F | tìm trong response body: tô sáng, n/m, Enter/Shift+Enter, Aa, Esc, tự cuộn; find_matches không nhân đôi body; 5 test | quick PASS 78 test, bench OK | 8c911be
 2026-11-30 23:40 | - | git | Claude chỉ làm trên nhánh: hook reference-transaction + pre-push chặn main/master khi có CLAUDECODE; chuyển sang dev; thử đủ ca trong bản clone tạm | - | 31528ed
-2026-12-01 00:10 | - | quy trình PR | mỗi yêu cầu một nhánh claude/... từ origin/dev, xong thì PR vào dev; hook chặn thêm dev; skill /bat-dau, /tao-pr; mẫu PR | thử hook trong clone tạm OK | (PR vào dev)
+2026-12-01 00:10 | - | quy trình PR | mỗi yêu cầu một nhánh claude/... từ origin/dev, xong thì PR vào dev; hook chặn thêm dev; skill /bat-dau, /tao-pr; mẫu PR | thử hook trong clone tạm OK | PR #1 (merged 878feb0)
+2026-12-01 01:00 | 004d | JSON | nhánh claude/20261201-json-dep-mau-key (c3f39b0): tự định dạng JSON body + tô màu JSON | full PASS 91 test | PR chưa tạo
+2026-12-01 01:45 | - | pull dev trước | nhánh claude/20261201-pull-dev-truoc: /bat-dau pull --ff-only dev rồi tách nhánh; hook cho phép dev tiến lên đúng origin/dev, còn lại vẫn chặn; /tao-pr ưu tiên gh | thử hook clone tạm OK | (PR vào dev)

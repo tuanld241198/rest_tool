@@ -22,13 +22,18 @@ Chỉ làm khi MỌI yêu cầu của người dùng trong lượt này đã xon
    ```powershell
    git push -u origin <nhánh>
    ```
-6. Tạo PR vào `dev` bằng GitHub connector (`create_pull_request`): owner `tuanld241198`,
-   repo `rest_tool`, base `dev`, head `<nhánh>`. Tiêu đề ngắn tiếng Việt. Nội dung theo
-   `.github/pull_request_template.md`: đã làm gì, cách đã kiểm tra (dán phần cuối output verify),
-   bảng RAM trước/sau, rủi ro còn lại, cách người dùng tự thử. Kết thúc bằng dòng
-   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-   - Connector lỗi: đưa người dùng link
-     `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1` để họ tự bấm tạo.
+6. Tạo PR vào `dev`. Tiêu đề ngắn tiếng Việt. Nội dung theo `.github/pull_request_template.md`:
+   đã làm gì, cách đã kiểm tra (dán phần cuối output verify), bảng RAM trước/sau, rủi ro còn lại,
+   cách người dùng tự thử. Kết thúc bằng dòng `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+   - **Ưu tiên `gh`** (tạo PR ngay, không cần người dùng bấm): nếu
+     `& "$env:ProgramFiles\GitHub CLI\gh.exe" auth status` thành công thì ghi nội dung vào một file
+     trong scratchpad rồi chạy
+     `gh pr create --base dev --head <nhánh> --title "<tiêu đề>" --body-file <file>`.
+   - `gh` chưa đăng nhập: dùng GitHub connector `create_pull_request` (owner `tuanld241198`,
+     repo `rest_tool`, base `dev`, head `<nhánh>`). Connector chỉ hiện form, người dùng phải bấm
+     Submit; nói rõ điều đó, không báo là đã tạo PR.
+   - Cả hai đều không được: đưa link
+     `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1` để người dùng tự tạo.
 7. KHÔNG merge PR, không bật auto-merge. Đặt `work/CURRENT.md` về idle, ghi link PR vào
    `work/JOURNAL.md` và mục "Chờ người dùng".
 8. Báo người dùng: link PR, tóm tắt, cần họ review. Có góp ý → sửa tiếp trên cùng nhánh rồi push lại.

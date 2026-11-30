@@ -4,6 +4,7 @@
 
 mod config;
 mod fonts;
+mod json;
 mod state;
 mod theme;
 mod ui;
@@ -61,6 +62,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, state.dark_mode);
+            if std::env::var("RT_GUI_TAB").as_deref() == Ok("body") {
+                ui::show_body_tab(&cc.egui_ctx);
+            }
             Ok(Box::new(ui::App::new(state)))
         }),
     )

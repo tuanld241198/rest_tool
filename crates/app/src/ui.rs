@@ -536,16 +536,51 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     match tab {
         EditorTab::Headers => changed |= headers_editor(ui, &mut s.editor.headers),
         EditorTab::Body => {
+            let body_id = Id::unique(BODY_ID);
+            let looks_json = matches!(
+                s.editor.body.trim_start().as_bytes().first(),
+                Some(b'{' | b'[')
+            );
+            ui.horizontal(|ui| {
+                let can_format = looks_json && crate::json::is_valid(&s.editor.body);
+                if ui
+                    .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
+                    .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
+                    .clicked()
+                    && s.editor.format_body_json()
+                {
+                    changed = true;
+                }
+                if looks_json && !can_format && !s.editor.body.trim().is_empty() {
+                    ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
+                }
+            });
+            // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
+            let pasting = ui.memory(|m| m.has_focus(body_id))
+                && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_))));
             ScrollArea::vertical()
                 .id_salt("body-scroll")
                 .show(ui, |ui| {
-                    let resp = ui.add(
-                        TextEdit::multiline(&mut s.editor.body)
-                            .code_editor()
-                            .desired_rows(10)
-                            .desired_width(f32::INFINITY),
-                    );
+                    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        let text = buf.as_str();
+                        let json =
+                            matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['));
+                        ui.painter()
+                            .layout_job(code_job(ui, text, wrap, json, &[], 0))
+                    };
+                    let resp = TextEdit::multiline(&mut s.editor.body)
+                        .id(body_id)
+                        .code_editor()
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY)
+                        .layouter(&mut layouter)
+                        .show(ui)
+                        .response;
                     changed |= resp.changed();
+                    // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
+                    if (pasting && resp.changed()) || resp.lost_focus() {
+                        changed |= s.editor.format_body_json();
+                    }
                 });
         }
     }
@@ -691,43 +726,17 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                     ResponseTab::Body => {
                         let search = &s.search;
                         let active = search.open && !search.matches.is_empty();
-                        let (hl, hl_current) = if p.text == theme::DARK.text {
-                            (
-                                Color32::from_rgb(70, 62, 20),
-                                Color32::from_rgb(180, 110, 20),
-                            )
-                        } else {
-                            (
-                                Color32::from_rgb(255, 240, 170),
-                                Color32::from_rgb(255, 176, 60),
-                            )
-                        };
+                        let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
+                        let color_json = v.is_json;
                         let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                            let text = buf.as_str();
-                            let font = egui::TextStyle::Monospace.resolve(ui.style());
-                            let color = ui.visuals().text_color();
-                            let fmt = |bg: Color32| TextFormat {
-                                font_id: font.clone(),
-                                color,
-                                background: bg,
-                                ..Default::default()
-                            };
-                            let mut job = LayoutJob::default();
-                            job.wrap.max_width = wrap;
-                            let mut pos = 0;
-                            if active {
-                                for (i, &(start, end)) in search.matches.iter().enumerate() {
-                                    if start < pos || end > text.len() {
-                                        continue;
-                                    }
-                                    job.append(&text[pos..start], 0.0, fmt(Color32::TRANSPARENT));
-                                    let bg = if i == search.current { hl_current } else { hl };
-                                    job.append(&text[start..end], 0.0, fmt(bg));
-                                    pos = end;
-                                }
-                            }
-                            job.append(&text[pos..], 0.0, fmt(Color32::TRANSPARENT));
-                            ui.painter().layout_job(job)
+                            ui.painter().layout_job(code_job(
+                                ui,
+                                buf.as_str(),
+                                wrap,
+                                color_json,
+                                marks,
+                                search.current,
+                            ))
                         };
                         let mut text: &str = &v.body;
                         let out = TextEdit::multiline(&mut text)
@@ -774,7 +783,83 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
     }
 }
 
+/// Trên mức này không tô màu JSON nữa (tô màu tạo một đoạn văn bản cho mỗi token mỗi lần vẽ).
+const JSON_COLOR_MAX: usize = 256 * 1024;
+
+/// Dựng đoạn văn bản monospace: tô màu cú pháp JSON (nếu `color_json`) và tô nền các chỗ khớp
+/// tìm kiếm `marks` (chỗ thứ `current` đậm hơn). Không lưu gì giữa các lần vẽ.
+pub fn code_job(
+    ui: &Ui,
+    text: &str,
+    wrap: f32,
+    color_json: bool,
+    marks: &[(usize, usize)],
+    current: usize,
+) -> LayoutJob {
+    let p = Palette::of(ui);
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let (hl, hl_current) = if p.text == theme::DARK.text {
+        (
+            Color32::from_rgb(70, 62, 20),
+            Color32::from_rgb(180, 110, 20),
+        )
+    } else {
+        (
+            Color32::from_rgb(255, 240, 170),
+            Color32::from_rgb(255, 176, 60),
+        )
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap;
+
+    // Ghi đoạn [s, e) với màu chữ `color`, tách thêm theo ranh giới các chỗ khớp tìm kiếm.
+    let mut mi = 0;
+    let mut push = |s: usize, e: usize, color: Color32| {
+        let mut pos = s;
+        while pos < e {
+            while mi < marks.len() && marks[mi].1 <= pos {
+                mi += 1;
+            }
+            let (end, bg) = match marks.get(mi) {
+                Some(&(ms, me)) if ms <= pos => {
+                    (e.min(me), if mi == current { hl_current } else { hl })
+                }
+                Some(&(ms, _)) => (e.min(ms), Color32::TRANSPARENT),
+                None => (e, Color32::TRANSPARENT),
+            };
+            if end <= pos || !text.is_char_boundary(end) {
+                // Chỗ khớp cũ không còn khớp văn bản: vẽ phần còn lại không tô nền.
+                job.append(&text[pos..e], 0.0, fmt(&font, color, Color32::TRANSPARENT));
+                return;
+            }
+            job.append(&text[pos..end], 0.0, fmt(&font, color, bg));
+            pos = end;
+        }
+    };
+    if color_json && text.len() <= JSON_COLOR_MAX {
+        crate::json::tokenize(text, |s, e, kind| push(s, e, p.json(kind)));
+    } else {
+        push(0, text.len(), ui.visuals().text_color());
+    }
+    job
+}
+
+fn fmt(font: &egui::FontId, color: Color32, background: Color32) -> TextFormat {
+    TextFormat {
+        font_id: font.clone(),
+        color,
+        background,
+        ..Default::default()
+    }
+}
+
+/// Mở tab Body của editor (dùng khi chụp màn hình tự động: RT_GUI_TAB=body).
+pub fn show_body_tab(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+}
+
 const RESPONSE_TAB_ID: &str = "response-tab";
+const BODY_ID: &str = "request-body";
 const SEARCH_ID: &str = "search-input";
 
 /// Thanh tìm kiếm: ô nhập, số kết quả, Trước/Sau, phân biệt hoa thường, Đóng.
@@ -1162,6 +1247,92 @@ mod tests {
         assert!(!s.search.open, "Esc đóng thanh tìm kiếm");
     }
 
+    /// Màu của đoạn văn bản chứa byte `at` trong job.
+    fn color_at(job: &LayoutJob, at: usize) -> (Color32, Color32) {
+        let s = job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
+            .expect("có đoạn chứa vị trí");
+        (s.format.color, s.format.background)
+    }
+
+    #[test]
+    fn code_job_colors_json_keys_and_keeps_search_marks() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let text = "{\n  \"tên\": \"Hà Nội\",\n  \"n\": 3\n}";
+        let key = text.find("\"tên\"").unwrap();
+        let val = text.find("\"Hà Nội\"").unwrap();
+        let num = text.find('3').unwrap();
+        let p = crate::theme::LIGHT;
+        let mark = (val + 1, val + 1 + "Hà".len());
+        let mut checked = false;
+        ctx.run_ui(RawInput::default(), |ui| {
+            let job = code_job(ui, text, 500.0, true, &[mark], 0);
+            assert_eq!(job.text, text, "không đổi nội dung");
+            assert_eq!(color_at(&job, key).0, p.json(crate::json::Kind::Key));
+            assert_eq!(color_at(&job, val).0, p.json(crate::json::Kind::Str));
+            assert_eq!(color_at(&job, num).0, p.json(crate::json::Kind::Num));
+            // Chỗ khớp tìm kiếm: vẫn màu chuỗi, thêm nền tô sáng.
+            let (fg, bg) = color_at(&job, mark.0);
+            assert_eq!(fg, p.json(crate::json::Kind::Str));
+            assert_ne!(bg, Color32::TRANSPARENT);
+            assert_eq!(color_at(&job, val).1, Color32::TRANSPARENT);
+
+            let plain = code_job(ui, text, 500.0, false, &[], 0);
+            assert_eq!(plain.sections.len(), 1, "không phải JSON thì không tô màu");
+            checked = true;
+        })
+        .drop_without_applying_deltas();
+        assert!(checked);
+    }
+
+    fn open_body_tab(ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+        ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+    }
+
+    #[test]
+    fn pasting_json_into_body_formats_it() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        open_body_tab(&ctx);
+        frame(&ctx, &mut s, vec![]);
+        frame(
+            &ctx,
+            &mut s,
+            vec![Event::Paste(r#"{"b":1,"a":[true]}"#.into())],
+        );
+        assert_eq!(
+            s.editor.body,
+            "{\n  \"b\": 1,\n  \"a\": [\n    true\n  ]\n}"
+        );
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.body.as_deref(),
+            Some(s.editor.body.as_str()),
+            "đã ghi vào collection"
+        );
+    }
+
+    #[test]
+    fn typing_json_is_formatted_only_after_leaving_the_field() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        open_body_tab(&ctx);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text(r#"{"x":1}"#.into())]);
+        assert_eq!(s.editor.body, r#"{"x":1}"#, "đang gõ thì chưa định dạng");
+        ctx.memory_mut(|m| m.surrender_focus(Id::unique(BODY_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.editor.body, "{\n  \"x\": 1\n}", "rời ô thì định dạng");
+    }
+
     #[test]
     fn ctrl_f_without_response_does_nothing() {
         let ctx = egui::Context::default();
@@ -1189,7 +1360,10 @@ mod tests {
         );
         assert_eq!(s.editor.method, "POST");
         assert_eq!(s.editor.url, "http://h/new");
-        assert_eq!(s.editor.body, "{\"a\":1}");
+        assert_eq!(
+            s.editor.body, "{\n  \"a\": 1\n}",
+            "body JSON được định dạng tự động"
+        );
         assert_eq!(s.collection.request(id).unwrap().spec.url, "http://h/new");
     }
 

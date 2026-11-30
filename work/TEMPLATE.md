@@ -1,6 +1,7 @@
 # Đang làm
 
 - Task: (không có)
+- Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
 - Cập nhật: YYYY-MM-DD HH:MM
 - Gốc: main @ <commit>

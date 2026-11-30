@@ -19,21 +19,29 @@ càng tiết kiệm càng tốt. Quy tắc:
 - GUI: backend `glow`, không bật accesskit, chỉ vẽ lại khi có input/sự kiện (không vẽ liên tục),
   font mặc định, một luồng worker cho mạng thay vì runtime đa luồng.
 
-## Nhánh git: Claude không bao giờ đụng main/master
+## Quy trình bắt buộc cho MỖI yêu cầu: nhánh riêng → pull request vào dev
 
-Người dùng yêu cầu (2026-11-30): Claude chỉ làm việc trên nhánh (mặc định `dev`, hoặc nhánh tính năng
-tách từ `dev`). **Không** commit, merge, reset, rebase hay push vào `main`/`master`. Đưa code vào
-`main` là việc của người dùng (qua pull request hoặc tự merge).
+Người dùng yêu cầu (2026-11-30). Áp dụng cho mọi yêu cầu có sửa file trong repo:
 
-- Trước khi sửa code: kiểm tra `git branch --show-current`; nếu đang ở `main`/`master` thì
-  `git switch dev` (hoặc tạo nhánh mới) trước.
-- Chặn bằng máy, không chỉ bằng luật: `scripts/git-hooks/reference-transaction` từ chối mọi thay đổi
-  `refs/heads/main|master` khi có biến `CLAUDECODE` (Claude Code luôn đặt biến này; người dùng không bị
-  chặn). `--no-verify` không bỏ qua được hook này. `scripts/git-hooks/pre-push` chặn push lên
-  main/master. Bật bằng `git config core.hooksPath scripts/git-hooks` (cấu hình local, mỗi bản clone
-  mới phải chạy lại).
+1. **Bắt đầu** (skill `/bat-dau`): `git fetch origin`, tạo nhánh mới từ `origin/dev`:
+   `git switch -c claude/<yyyymmdd>-<tên-ngắn> origin/dev`. Mỗi yêu cầu một nhánh.
+   Ghi tên nhánh vào `work/CURRENT.md`.
+2. **Làm việc thoải mái trên nhánh đó**: commit bao nhiêu lần cũng được, push nhánh lên `origin`.
+3. **Kết thúc** (skill `/tao-pr`): chỉ khi verify đạt và mọi yêu cầu của người dùng đã xong, push
+   nhánh rồi **tạo pull request vào `dev`** với mô tả theo `.github/pull_request_template.md`.
+   Gửi link PR cho người dùng và **chờ người dùng review**.
+4. **Không bao giờ** tự merge PR, không commit/merge/reset/push vào `dev`, `main`, `master`.
+   Người dùng góp ý trên PR → sửa tiếp trên cùng nhánh, push lại (PR tự cập nhật).
+
+Chặn bằng máy, không chỉ bằng luật:
+
+- `scripts/git-hooks/reference-transaction` từ chối mọi thay đổi `refs/heads/main|master|dev` khi có
+  biến `CLAUDECODE` (Claude Code luôn đặt biến này; người dùng không bị chặn). `--no-verify` không bỏ
+  qua được. Vì vậy Claude không `git pull` vào `dev` local: luôn tách nhánh từ `origin/dev`.
+- `scripts/git-hooks/pre-push` chặn push lên `main|master|dev`.
+- Bật bằng `git config core.hooksPath scripts/git-hooks` (cấu hình local; bản clone mới chạy lại).
 - Không sửa, xoá hay vô hiệu hoá `scripts/git-hooks/` và không đổi `core.hooksPath`.
-- Nên bật thêm branch protection cho `main` trên GitHub (chặn từ phía server).
+- Nên bật branch protection cho `dev` và `master` trên GitHub (chặn từ phía server, bắt buộc qua PR).
 
 ## Cấu trúc
 
@@ -107,7 +115,8 @@ Một task chỉ được báo là xong khi **tất cả** điều sau đúng:
 1. `pwsh -NoProfile -File scripts/verify.ps1` in `VERIFY: PASS` (fmt, clippy `-D warnings`, test, bench).
 2. Mỗi tiêu chí chấp nhận trong `docs/tasks/NNN-*.md` có ít nhất một test chứng minh.
 3. Đã viết `reports/NNN-*.md` theo `reports/TEMPLATE.md`, dán **output thật** của verify.
-4. Đã commit (một task = một hoặc vài commit có nghĩa).
+4. Đã commit trên nhánh riêng, push, và mở pull request vào `dev` (skill `/tao-pr`).
+   "Xong" nghĩa là PR đã mở và chờ người dùng review, không phải đã merge.
 
 Nếu verify FAIL mà không sửa được: dừng lại, ghi rõ trong report là **FAIL**, kèm output và
 nguyên nhân phỏng đoán. Không bao giờ báo "xong" khi verify chưa pass.

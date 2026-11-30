@@ -10,4 +10,7 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-11-30 11:00 | - | nhật ký | work/CURRENT.md + JOURNAL.md, hook SessionStart/PostToolUse/Stop, skill /resume-work | giả lập sự cố OK | 744b103
 2026-11-30 11:15 | 002 | tài liệu | ADR 0002 egui, ADR 0003 collection 1 file, task 002-004, ROADMAP | - | -
 2026-11-30 11:25 | 002 | curl core | core/src/curl.rs to_curl + parse_curl (bash, cmd), testkit /inspect, 18 test gồm curl thật | test PASS | -
-2026-11-30 11:35 | 002 | curl cli | rt to-curl, rt from-curl + 4 test | full PASS (1.8 MB, 7.98 MB RAM) | (commit task 002)
+2026-11-30 11:35 | 002 | curl cli | rt to-curl, rt from-curl + 4 test | full PASS (1.8 MB, 7.98 MB RAM) | fccdd5b
+2026-11-30 11:50 | - | RAM-first | CLAUDE.md: mục "Ưu tiên số 1: RAM" theo yêu cầu người dùng | - | -
+2026-11-30 12:05 | 003 | collection core | core/src/collection.rs + 11 test (1000 req = 384 KB, 65 ms) | test PASS | -
+2026-11-30 12:15 | 003 | rt col | cli/src/col.rs 9 lệnh + 2 test e2e; siết ngân sách 3 MB / 12 MB | full PASS (1.98 MB, ~8 MB RAM) | (commit task 003)

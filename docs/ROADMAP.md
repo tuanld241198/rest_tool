@@ -4,8 +4,8 @@
 |---|------|-----------|
 | 001 | [HTTP request cơ bản + CLI `rt send`](tasks/001-http-request.md) | Xong — [report](../reports/001-http-request.md) |
 | 002 | [Chuyển request ↔ lệnh curl](tasks/002-curl.md) | Xong — [report](../reports/002-curl.md) |
-| 003 | [Gom request theo thư mục (collection, 1 file JSON)](tasks/003-collections.md) | Chưa làm |
-| 004 | [Giao diện egui](tasks/004-gui.md) | Chưa làm |
+| 003 | [Gom request theo thư mục (collection, 1 file JSON)](tasks/003-collections.md) | Xong — [report](../reports/003-collections.md) |
+| 004 | [Giao diện egui](tasks/004-gui.md) | Đang làm |
 | 005 | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
 | 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
 | 007 | Biến môi trường (`{{base_url}}`) cho collection | Chưa làm |

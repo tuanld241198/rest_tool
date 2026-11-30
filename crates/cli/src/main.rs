@@ -1,6 +1,8 @@
 //! `rt`: giao diện dòng lệnh của rest_tool. Output luôn là JSON để
 //! người và máy (test, script, Claude) đều đọc được.
 
+mod col;
+
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -50,6 +52,11 @@ enum Command {
     FromCurl {
         /// Lệnh curl; bỏ trống hoặc "-" thì đọc từ stdin
         command: Option<String>,
+    },
+    /// Thao tác collection (thư mục và request lưu trong một file JSON)
+    Col {
+        #[command(subcommand)]
+        cmd: col::ColCmd,
     },
 }
 
@@ -134,6 +141,7 @@ async fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
+        Command::Col { cmd } => col::run(cmd).await,
     }
 }
 

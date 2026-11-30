@@ -3,6 +3,22 @@
 Ứng dụng gửi request nhẹ (giống curl/Postman) viết bằng Rust: HTTP, WebSocket, Socket.IO.
 Ưu tiên số 1: **ít RAM, binary nhỏ**. Ưu tiên số 2: kiểm chứng được mọi thứ bằng lệnh.
 
+## Ưu tiên số 1: RAM khi chạy càng thấp càng tốt
+
+Người dùng yêu cầu rõ (2026-11-30): ứng dụng (cả CLI lẫn GUI) phải tốn **ít RAM nhất có thể**;
+càng tiết kiệm càng tốt. Quy tắc:
+
+- Khi có nhiều cách làm, chọn cách ít RAM hơn, kể cả khi code dài hơn hay giao diện kém đẹp hơn.
+  Muốn đánh đổi RAM lấy thứ khác phải hỏi người dùng trước.
+- Ngân sách trong `scripts/budgets.json` chỉ được **giảm**, không được tăng (trừ khi người dùng đồng ý).
+- Mỗi report có bảng RAM trước/sau. RAM tăng hơn 5% phải giải thích và nêu cách giảm.
+- Dependency: `default-features = false`, chỉ bật feature cần dùng; không thêm crate nặng khi tự viết
+  được vài chục dòng.
+- Không giữ nhiều bản sao dữ liệu lớn (body response, collection); không cache khi chưa có số đo
+  chứng minh cần.
+- GUI: backend `glow`, không bật accesskit, chỉ vẽ lại khi có input/sự kiện (không vẽ liên tục),
+  font mặc định, một luồng worker cho mạng thay vì runtime đa luồng.
+
 ## Cấu trúc
 
 - `crates/core` — toàn bộ logic (HTTP, WS, Socket.IO, model). Không phụ thuộc giao diện.

@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo *)",
+      "PowerShell(cargo *)",
+      "Bash(pwsh -NoProfile -File scripts/*)",
+      "PowerShell(pwsh -NoProfile -File scripts/*)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh",
+            "args": ["-NoProfile", "-File", "scripts/hooks/stop-verify.ps1"],
+            "timeout": 600,
+            "statusMessage": "Đang chạy verify (fmt, clippy, test)..."
+          }
+        ]
+      }
+    ]
+  }
+}

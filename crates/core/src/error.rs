@@ -1,0 +1,19 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("phương thức HTTP không hợp lệ: {0}")]
+    InvalidMethod(String),
+
+    #[error("header không hợp lệ: {0}")]
+    InvalidHeader(String),
+
+    #[error("request quá thời gian chờ ({0} ms)")]
+    Timeout(u64),
+
+    #[error("không kết nối được: {0}")]
+    Connect(String),
+
+    #[error("lỗi HTTP: {0}")]
+    Http(#[from] reqwest::Error),
+}

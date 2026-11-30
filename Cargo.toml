@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli", "crates/testkit"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+# Ưu tiên binary nhỏ và RAM thấp (xem ngân sách trong scripts/budgets.json)
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

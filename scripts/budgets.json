@@ -1,0 +1,5 @@
+{
+  "rt_binary_max_mb": 10,
+  "rt_peak_ram_max_mb": 30,
+  "bench_requests": 5000
+}

@@ -3,7 +3,9 @@
 use std::process::Command;
 
 use rest_tool_core::curl::split_bash_args;
-use rest_tool_core::{CurlError, Header, RequestSpec, parse_curl, to_curl};
+use rest_tool_core::{
+    Auth, BodyKind, CurlError, FormField, Header, HttpClient, RequestSpec, parse_curl, to_curl,
+};
 use serde_json::Value;
 
 fn spec(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&str>) -> RequestSpec {
@@ -13,6 +15,7 @@ fn spec(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&str>) -
         headers: headers.iter().map(|(k, v)| Header::new(*k, *v)).collect(),
         body: body.map(Into::into),
         timeout_ms: None,
+        ..Default::default()
     }
 }
 
@@ -165,15 +168,19 @@ fn real_curl_receives_exactly_what_to_curl_describes() {
 fn parse_of_to_curl_round_trips() {
     let mut with_timeout = spec("GET", "https://h/p", &[("A", "b")], None);
     with_timeout.timeout_ms = Some(1234);
+    let mut with_bearer = spec("DELETE", "http://h/1", &[], None);
+    with_bearer.auth = Some(Auth::Bearer { token: "t".into() });
+    let mut multipart = spec("POST", "http://h/up", &[], None);
+    multipart.body_kind = Some(BodyKind::Multipart);
+    multipart.form = vec![
+        FormField::text("ghi chú", "a;type=b @c <d"),
+        FormField::file("ảnh", "C:/thư mục/a.png"),
+    ];
     let cases = vec![
         spec("GET", "http://h/", &[], None),
         spec("HEAD", "http://h/", &[], None),
-        spec(
-            "DELETE",
-            "http://h/1",
-            &[("Authorization", "Bearer t")],
-            None,
-        ),
+        with_bearer,
+        multipart,
         spec(
             "POST",
             "http://h/",
@@ -198,6 +205,166 @@ fn parse_of_to_curl_round_trips() {
         let cmd = to_curl(&s);
         assert_eq!(parse(&cmd), s, "lệnh: {cmd}");
     }
+}
+
+// --- Auth / kiểu body (task auth-body-type) ----------------------------------------
+
+#[test]
+fn bearer_from_curl_goes_to_auth_tab() {
+    let p = parse("curl http://h -H 'authorization: bearer abc.def' -H 'X: 1'");
+    assert_eq!(
+        p.auth,
+        Some(Auth::Bearer {
+            token: "abc.def".into()
+        })
+    );
+    assert_eq!(
+        p.headers,
+        vec![Header::new("X", "1")],
+        "không giữ header trùng"
+    );
+    let p = parse("curl --oauth2-bearer tok http://h");
+    assert_eq!(
+        p.auth,
+        Some(Auth::Bearer {
+            token: "tok".into()
+        })
+    );
+    assert!(p.headers.is_empty());
+    // Basic không phải Bearer: vẫn là header.
+    let p = parse("curl -u a:b http://h");
+    assert_eq!(p.auth, None);
+    assert!(header(&p, "authorization").unwrap().starts_with("Basic "));
+}
+
+#[test]
+fn form_flags_become_multipart_fields() {
+    let p = parse(
+        "curl http://h -F 'name=An' -F 'avatar=@/tmp/a b.png;type=image/png' --form-string 'raw=@x;type=y'",
+    );
+    assert_eq!(p.method, "POST");
+    assert_eq!(p.body_kind, Some(BodyKind::Multipart));
+    assert_eq!(
+        p.form,
+        vec![
+            FormField::text("name", "An"),
+            FormField::file("avatar", "/tmp/a b.png"),
+            FormField::text("raw", "@x;type=y"),
+        ]
+    );
+}
+
+#[test]
+fn json_flag_sets_json_kind() {
+    assert_eq!(
+        parse("curl --json '{}' http://h").body_kind,
+        Some(BodyKind::Json)
+    );
+    assert_eq!(parse("curl -d a=1 http://h").body_kind, None);
+}
+
+#[test]
+fn to_curl_adds_auto_headers_and_encodes_form() {
+    let mut s = spec("POST", "http://h", &[], None);
+    s.auth = Some(Auth::Bearer { token: "t".into() });
+    s.form = vec![FormField::text("a", "1 2"), FormField::text("b", "&")];
+    assert_eq!(
+        to_curl(&s),
+        "curl 'http://h' -H 'Authorization: Bearer t' -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'a=1%202&b=%26'"
+    );
+    let mut j = spec("POST", "http://h", &[], Some(r#"{"a":1}"#));
+    j.body_kind = Some(BodyKind::Json);
+    assert_eq!(
+        to_curl(&j),
+        r#"curl 'http://h' -H 'Content-Type: application/json' --data-raw '{"a":1}'"#
+    );
+}
+
+#[test]
+fn real_curl_and_rest_tool_send_same_auth_form_and_multipart() {
+    let server = testkit::http_server();
+    let dir = std::env::temp_dir().join(format!("rest_tool-mp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tệp.txt");
+    std::fs::write(&file, "nội dung file").unwrap();
+
+    let mut form = spec("PUT", &server.url("/inspect/form"), &[], None);
+    form.auth = Some(Auth::Bearer {
+        token: "jwt.a.b".into(),
+    });
+    form.form = vec![
+        FormField::text("tên", "Hà Nội"),
+        FormField::text("x", "1&2"),
+    ];
+
+    let mut multi = spec("POST", &server.url("/inspect/up"), &[], None);
+    multi.body_kind = Some(BodyKind::Multipart);
+    multi.form = vec![
+        FormField::text("ghi chú", "a;b"),
+        FormField::file("f", file.to_string_lossy()),
+    ];
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = HttpClient::new().unwrap();
+    for s in [form, multi] {
+        let by_curl = run_real_curl(&to_curl(&s));
+        let resp = rt.block_on(client.execute(&s)).unwrap();
+        let by_us: Value = serde_json::from_str(&resp.body).unwrap();
+        let get = |v: &Value, name: &str| -> Option<String> {
+            v["headers"].as_array().unwrap().iter().find_map(|p| {
+                (p[0].as_str().unwrap().eq_ignore_ascii_case(name))
+                    .then(|| p[1].as_str().unwrap().to_string())
+            })
+        };
+        assert_eq!(by_curl["method"], by_us["method"]);
+        assert_eq!(get(&by_curl, "authorization"), get(&by_us, "authorization"));
+        let (ct_curl, ct_us) = (
+            get(&by_curl, "content-type").unwrap(),
+            get(&by_us, "content-type").unwrap(),
+        );
+        if s.form.iter().any(|f| f.file) {
+            // Boundary khác nhau giữa hai bên: so phần nội dung các phần.
+            assert!(
+                ct_curl.starts_with("multipart/form-data")
+                    && ct_us.starts_with("multipart/form-data")
+            );
+            for body in [&by_curl["body"], &by_us["body"]] {
+                let b = body.as_str().unwrap();
+                assert!(b.contains("name=\"ghi chú\"") && b.contains("a;b"), "{b}");
+                assert!(
+                    b.contains("filename=\"tệp.txt\"") && b.contains("nội dung file"),
+                    "{b}"
+                );
+            }
+        } else {
+            assert_eq!(ct_curl, ct_us);
+            assert_eq!(by_curl["body"], by_us["body"]);
+            assert_eq!(by_us["body"], "t%C3%AAn=H%C3%A0%20N%E1%BB%99i&x=1%262");
+            assert_eq!(
+                get(&by_us, "authorization").as_deref(),
+                Some("Bearer jwt.a.b")
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn missing_multipart_file_is_a_clear_error() {
+    let mut s = spec("POST", "http://127.0.0.1:1/", &[], None);
+    s.body_kind = Some(BodyKind::Multipart);
+    s.form = vec![FormField::file("f", "khong-co-file.bin")];
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let err = rt
+        .block_on(HttpClient::new().unwrap().execute(&s))
+        .unwrap_err();
+    assert!(err.to_string().contains("khong-co-file.bin"), "{err}");
 }
 
 // --- Tiêu chí 4: quoting bash ----------------------------------------------------
@@ -311,7 +478,7 @@ fn curl_exe_and_path_prefix_accepted() {
 #[test]
 fn unsupported_flags_become_warnings() {
     let p = parse_curl(
-        "curl -k -F file=@a.png -x http://proxy:3128 -o out.txt -d @body.json --frobnicate http://h http://other",
+        "curl -k -F 'x=<a.txt' -x http://proxy:3128 -o out.txt -d @body.json --frobnicate http://h http://other",
     )
     .unwrap();
     assert_eq!(p.spec.url, "http://h");
@@ -319,7 +486,7 @@ fn unsupported_flags_become_warnings() {
     let joined = p.warnings.join("\n");
     for needle in [
         "insecure",
-        "multipart",
+        "x=<a.txt",
         "--proxy",
         "--output",
         "@body.json",

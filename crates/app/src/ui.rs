@@ -7,10 +7,13 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
-use rest_tool_core::{Item, ItemId};
+use rest_tool_core::{BodyKind, Item, ItemId};
 
 use crate::config;
-use crate::state::{AppState, Dialog, HeaderRow, MAX_MATCHES, METHODS, ResponseState, Search};
+use crate::state::{
+    AppState, AuthMode, Dialog, Editor, FormRow, HeaderRow, MAX_MATCHES, METHODS, ResponseState,
+    Search,
+};
 use crate::theme::{self, Palette};
 use crate::worker::Worker;
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
@@ -410,6 +413,7 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum EditorTab {
+    Auth,
     #[default]
     Headers,
     Body,
@@ -526,68 +530,276 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     let tab_id = Id::unique("editor-tab");
     let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
     ui.horizontal(|ui| {
+        let auth_label = match s.editor.auth {
+            AuthMode::None => "Auth".to_string(),
+            AuthMode::Bearer => "Auth (Bearer)".to_string(),
+        };
+        ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
         let n = s.editor.headers.len();
         ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
-        ui.selectable_value(&mut tab, EditorTab::Body, "Body");
+        ui.selectable_value(
+            &mut tab,
+            EditorTab::Body,
+            format!("Body ({})", body_kind_label(s.editor.body_kind)),
+        );
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
 
     match tab {
-        EditorTab::Headers => changed |= headers_editor(ui, &mut s.editor.headers),
-        EditorTab::Body => {
-            let body_id = Id::unique(BODY_ID);
-            let looks_json = matches!(
-                s.editor.body.trim_start().as_bytes().first(),
-                Some(b'{' | b'[')
-            );
-            ui.horizontal(|ui| {
-                let can_format = looks_json && crate::json::is_valid(&s.editor.body);
-                if ui
-                    .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
-                    .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
-                    .clicked()
-                    && s.editor.format_body_json()
-                {
-                    changed = true;
-                }
-                if looks_json && !can_format && !s.editor.body.trim().is_empty() {
-                    ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
-                }
-            });
-            // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
-            let pasting = ui.memory(|m| m.has_focus(body_id))
-                && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_))));
-            ScrollArea::vertical()
-                .id_salt("body-scroll")
-                .show(ui, |ui| {
-                    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                        let text = buf.as_str();
-                        let json =
-                            matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['));
-                        ui.painter()
-                            .layout_job(code_job(ui, text, wrap, json, &[], 0))
-                    };
-                    let resp = TextEdit::multiline(&mut s.editor.body)
-                        .id(body_id)
-                        .code_editor()
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY)
-                        .layouter(&mut layouter)
-                        .show(ui)
-                        .response;
-                    changed |= resp.changed();
-                    // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
-                    if (pasting && resp.changed()) || resp.lost_focus() {
-                        changed |= s.editor.format_body_json();
-                    }
-                });
+        EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p),
+        EditorTab::Headers => {
+            auto_headers_view(ui, &s.editor, &p);
+            changed |= headers_editor(ui, &mut s.editor.headers);
         }
+        EditorTab::Body => changed |= body_editor(ui, &mut s.editor, &p),
     }
 
     if changed {
         s.commit_editor();
     }
+}
+
+fn body_kind_label(kind: BodyKind) -> &'static str {
+    match kind {
+        BodyKind::None => "Không có",
+        BodyKind::Text => "Text",
+        BodyKind::Json => "JSON",
+        BodyKind::Xml => "XML",
+        BodyKind::Form => "Form URL-encoded",
+        BodyKind::Multipart => "Multipart",
+    }
+}
+
+/// Tab Auth: chọn kiểu xác thực; trước mắt có Bearer token (JWT).
+fn auth_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Kiểu");
+        let text = match e.auth {
+            AuthMode::None => "Không có",
+            AuthMode::Bearer => "Bearer Token (JWT)",
+        };
+        ComboBox::from_id_salt("auth-kind")
+            .selected_text(text)
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut e.auth, AuthMode::None, "Không có")
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut e.auth, AuthMode::Bearer, "Bearer Token (JWT)")
+                    .changed();
+            });
+    });
+    ui.add_space(6.0);
+    match e.auth {
+        AuthMode::None => {
+            ui.label(RichText::new("Request này không dùng xác thực.").color(p.weak));
+        }
+        AuthMode::Bearer => {
+            ui.label("Token");
+            changed |= ui
+                .add(
+                    TextEdit::multiline(&mut e.token)
+                        .id(Id::unique(TOKEN_ID))
+                        .hint_text("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+            ui.label(
+                RichText::new("Gửi dạng header: Authorization: Bearer <token>")
+                    .color(p.weak)
+                    .small(),
+            );
+            if e.auth_overridden_by_header() {
+                ui.label(
+                    RichText::new(
+                        "Tab Headers đang có header Authorization tự đặt: header đó sẽ được dùng thay cho tab Auth.",
+                    )
+                    .color(p.warn)
+                    .small(),
+                );
+            }
+        }
+    }
+    changed
+}
+
+/// Header được thêm tự động khi gửi (Authorization từ tab Auth, Content-Type theo kiểu body).
+fn auto_headers_view(ui: &mut Ui, e: &Editor, p: &Palette) {
+    let auto = e.auto_headers();
+    if auto.is_empty() {
+        return;
+    }
+    Frame::new()
+        .fill(p.bar_bg)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Tự động thêm khi gửi (header tự đặt cùng tên sẽ thay thế):")
+                    .color(p.weak)
+                    .small(),
+            );
+            for h in &auto {
+                let value = if h.name.eq_ignore_ascii_case("authorization") && h.value.len() > 24 {
+                    format!("{}…", &h.value[..h.value.floor_char_boundary(24)])
+                } else {
+                    h.value.clone()
+                };
+                ui.label(
+                    RichText::new(format!("{}: {value}", h.name))
+                        .monospace()
+                        .color(p.weak),
+                );
+            }
+        });
+    ui.add_space(4.0);
+}
+
+/// Tab Body: chọn kiểu dữ liệu, rồi sửa nội dung theo kiểu đó.
+fn body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for kind in BodyKind::ALL {
+            if ui
+                .selectable_value(&mut e.body_kind, kind, body_kind_label(kind))
+                .changed()
+            {
+                changed = true;
+                if kind == BodyKind::Json {
+                    e.format_body_json();
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    match e.body_kind {
+        BodyKind::None => {
+            ui.label(RichText::new("Request này không gửi body.").color(p.weak));
+        }
+        BodyKind::Form | BodyKind::Multipart => {
+            changed |= form_editor(ui, &mut e.form, e.body_kind == BodyKind::Multipart);
+        }
+        _ => changed |= raw_body_editor(ui, e, p),
+    }
+    changed
+}
+
+fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+    let mut changed = false;
+    let json = e.body_kind == BodyKind::Json;
+    let body_id = Id::unique(BODY_ID);
+    if json {
+        ui.horizontal(|ui| {
+            let can_format = crate::json::is_valid(&e.body);
+            if ui
+                .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
+                .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
+                .clicked()
+                && e.format_body_json()
+            {
+                changed = true;
+            }
+            if !can_format && !e.body.trim().is_empty() {
+                ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
+            }
+        });
+    }
+    // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
+    let pasting = ui.memory(|m| m.has_focus(body_id))
+        && ui.input(|i| i.events.iter().any(|ev| matches!(ev, Event::Paste(_))));
+    ScrollArea::vertical()
+        .id_salt("body-scroll")
+        .show(ui, |ui| {
+            let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                ui.painter()
+                    .layout_job(code_job(ui, buf.as_str(), wrap, json, &[], 0))
+            };
+            let resp = TextEdit::multiline(&mut e.body)
+                .id(body_id)
+                .code_editor()
+                .desired_rows(10)
+                .desired_width(f32::INFINITY)
+                .layouter(&mut layouter)
+                .show(ui)
+                .response;
+            changed |= resp.changed();
+            // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
+            if json && ((pasting && resp.changed()) || resp.lost_focus()) {
+                changed |= e.format_body_json();
+            }
+        });
+    changed
+}
+
+/// Bảng dòng form-urlencoded / multipart. Multipart: mỗi dòng chọn Text hoặc File (đường dẫn).
+fn form_editor(ui: &mut Ui, rows: &mut Vec<FormRow>, multipart: bool) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    ScrollArea::vertical()
+        .id_salt("form-scroll")
+        .show(ui, |ui| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut row.enabled, "").changed();
+                    let name_w = (ui.available_width() * 0.28).clamp(120.0, 260.0);
+                    changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut row.name)
+                                .hint_text("Tên")
+                                .desired_width(name_w),
+                        )
+                        .changed();
+                    if multipart {
+                        let label = if row.file { "File" } else { "Text" };
+                        if ui
+                            .button(label)
+                            .on_hover_text("Đổi giữa giá trị chữ và file")
+                            .clicked()
+                        {
+                            row.file = !row.file;
+                            changed = true;
+                        }
+                    } else if row.file {
+                        // Form URL-encoded không gửi được file: dòng file bị bỏ qua.
+                        ui.label("(file, bỏ qua)");
+                    }
+                    let hint = if row.file {
+                        "Đường dẫn file, ví dụ C:\\anh.png"
+                    } else {
+                        "Giá trị"
+                    };
+                    let value_w = (ui.available_width() - 44.0).max(120.0);
+                    changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut row.value)
+                                .hint_text(hint)
+                                .desired_width(value_w),
+                        )
+                        .changed();
+                    if ui.small_button("x").on_hover_text("Xoá dòng").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if ui.button("+ Dòng").clicked() {
+                rows.push(FormRow {
+                    enabled: true,
+                    ..Default::default()
+                });
+                changed = true;
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+        changed = true;
+    }
+    changed
 }
 
 fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
@@ -853,13 +1065,19 @@ fn fmt(font: &egui::FontId, color: Color32, background: Color32) -> TextFormat {
     }
 }
 
-/// Mở tab Body của editor (dùng khi chụp màn hình tự động: RT_GUI_TAB=body).
-pub fn show_body_tab(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+/// Mở sẵn một tab của editor (dùng khi chụp màn hình tự động: RT_GUI_TAB=auth|headers|body).
+pub fn show_tab(ctx: &egui::Context, name: &str) {
+    let tab = match name {
+        "auth" => EditorTab::Auth,
+        "body" => EditorTab::Body,
+        _ => EditorTab::Headers,
+    };
+    ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), tab));
 }
 
 const RESPONSE_TAB_ID: &str = "response-tab";
 const BODY_ID: &str = "request-body";
+const TOKEN_ID: &str = "auth-token";
 const SEARCH_ID: &str = "search-input";
 
 /// Thanh tìm kiếm: ô nhập, số kết quả, Trước/Sau, phân biệt hoa thường, Đóng.
@@ -1299,6 +1517,7 @@ mod tests {
         let mut s = sample();
         let id = s.collection.find_by_path(&["Ping"]).unwrap();
         s.select(id);
+        s.editor.body_kind = BodyKind::Json; // người dùng chọn JSON trong tab Body
         open_body_tab(&ctx);
         frame(&ctx, &mut s, vec![]);
         frame(
@@ -1323,6 +1542,7 @@ mod tests {
         let mut s = sample();
         let id = s.collection.find_by_path(&["Ping"]).unwrap();
         s.select(id);
+        s.editor.body_kind = BodyKind::Json; // người dùng chọn JSON trong tab Body
         open_body_tab(&ctx);
         frame(&ctx, &mut s, vec![]);
         frame(&ctx, &mut s, vec![Event::Text(r#"{"x":1}"#.into())]);
@@ -1331,6 +1551,76 @@ mod tests {
         frame(&ctx, &mut s, vec![]);
         frame(&ctx, &mut s, vec![]);
         assert_eq!(s.editor.body, "{\n  \"x\": 1\n}", "rời ô thì định dạng");
+    }
+
+    fn open_tab(ctx: &egui::Context, tab: EditorTab) {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), tab));
+    }
+
+    #[test]
+    fn typing_bearer_token_in_auth_tab_saves_auth() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.auth = AuthMode::Bearer;
+        open_tab(&ctx, EditorTab::Auth);
+        ctx.memory_mut(|m| m.request_focus(Id::unique(TOKEN_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text("eyJ.abc.def".into())]);
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.auth,
+            Some(rest_tool_core::Auth::Bearer {
+                token: "eyJ.abc.def".into()
+            })
+        );
+        assert!(s.dirty);
+        // Tab Headers hiện header tự động.
+        open_tab(&ctx, EditorTab::Headers);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(
+            s.editor.auto_headers(),
+            vec![Header::new("Authorization", "Bearer eyJ.abc.def")]
+        );
+    }
+
+    #[test]
+    fn every_body_kind_and_auth_mode_renders() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "a".into(),
+                value: "1".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "f".into(),
+                value: "C:/x.png".into(),
+                file: true,
+            },
+        ];
+        s.editor.headers.push(HeaderRow {
+            enabled: true,
+            name: "Authorization".into(),
+            value: "Basic x".into(),
+        });
+        for mode in [AuthMode::None, AuthMode::Bearer] {
+            s.editor.auth = mode;
+            open_tab(&ctx, EditorTab::Auth);
+            frame(&ctx, &mut s, vec![]);
+        }
+        for kind in BodyKind::ALL {
+            s.editor.body_kind = kind;
+            for tab in [EditorTab::Body, EditorTab::Headers] {
+                open_tab(&ctx, tab);
+                frame(&ctx, &mut s, vec![]);
+            }
+        }
     }
 
     #[test]

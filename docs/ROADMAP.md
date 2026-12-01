@@ -6,7 +6,8 @@
 | 002 | [Chuyển request ↔ lệnh curl](tasks/002-curl.md) | Xong — [report](../reports/002-curl.md) |
 | 003 | [Gom request theo thư mục (collection, 1 file JSON)](tasks/003-collections.md) | Xong — [report](../reports/003-collections.md) |
 | 004 | [Giao diện egui](tasks/004-gui.md) | Xong — [report](../reports/004-gui.md) |
-| 005 | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
+| 005 | Tab Auth (Bearer/JWT), chọn kiểu body (text/json/xml/form/multipart), Content-Type tự động | Xong trên nhánh — [report](../reports/005-auth-body-type.md) |
+| 005b | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
 | 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
 | 007 | Biến môi trường (`{{base_url}}`) cho collection | Chưa làm |
 

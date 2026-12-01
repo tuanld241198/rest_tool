@@ -4,7 +4,34 @@ use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::error::Error;
-use crate::model::{Header, RequestSpec, ResponseData};
+use crate::model::{FormField, Header, RequestSpec, ResponseData};
+use crate::prepare::{self, Payload};
+
+/// Dựng body multipart. Phần file được đọc hết vào RAM lúc gửi.
+fn multipart_form(fields: Vec<FormField>) -> Result<reqwest::multipart::Form, Error> {
+    // Tên trường/tên file có dấu: gửi UTF-8 nguyên văn (`name="ghi chú"`) như curl và trình duyệt.
+    // Mặc định của reqwest là `name*=utf-8''…` (RFC 2231), nhiều server không hiểu.
+    let mut form = reqwest::multipart::Form::new().percent_encode_noop();
+    for f in fields {
+        if f.file {
+            let bytes = std::fs::read(&f.value).map_err(|e| Error::File {
+                path: f.value.clone(),
+                reason: e.to_string(),
+            })?;
+            let file_name = std::path::Path::new(&f.value)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| f.value.clone());
+            let part = reqwest::multipart::Part::bytes(bytes)
+                .file_name(file_name)
+                .mime_str("application/octet-stream")?;
+            form = form.part(f.name, part);
+        } else {
+            form = form.text(f.name, f.value);
+        }
+    }
+    Ok(form)
+}
 
 /// Client HTTP dùng lại kết nối giữa các request.
 #[derive(Debug, Clone)]
@@ -24,12 +51,15 @@ impl HttpClient {
         let method = Method::from_bytes(spec.method.trim().to_ascii_uppercase().as_bytes())
             .map_err(|_| Error::InvalidMethod(spec.method.clone()))?;
 
+        // Header tự đặt + header tự động (Authorization từ tab Auth, Content-Type theo kiểu body).
         let mut req = self
             .inner
             .request(method, &spec.url)
-            .headers(to_header_map(&spec.headers)?);
-        if let Some(body) = &spec.body {
-            req = req.body(body.clone());
+            .headers(to_header_map(&prepare::final_headers(spec))?);
+        match prepare::payload(spec) {
+            Payload::None => {}
+            Payload::Raw(body) => req = req.body(body),
+            Payload::Multipart(fields) => req = req.multipart(multipart_form(fields)?),
         }
         if let Some(ms) = spec.timeout_ms {
             req = req.timeout(Duration::from_millis(ms));

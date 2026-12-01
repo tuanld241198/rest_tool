@@ -7,7 +7,8 @@
 
 use thiserror::Error;
 
-use crate::model::{Header, RequestSpec};
+use crate::model::{Auth, BodyKind, FormField, Header, RequestSpec};
+use crate::prepare::Payload;
 
 /// Kết quả đọc một lệnh curl.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,7 +39,9 @@ pub enum CurlError {
 /// Xuất request thành lệnh curl một dòng, quote kiểu bash.
 pub fn to_curl(spec: &RequestSpec) -> String {
     let method = spec.method.trim().to_ascii_uppercase();
-    let has_body = spec.body.is_some();
+    // Xuất đúng những gì sẽ gửi: header tự động (Authorization, Content-Type) và body theo kiểu.
+    let payload = crate::prepare::payload(spec);
+    let has_body = !matches!(payload, Payload::None);
     let mut parts = vec!["curl".to_string()];
 
     if method == "HEAD" && !has_body {
@@ -54,7 +57,7 @@ pub fn to_curl(spec: &RequestSpec) -> String {
 
     parts.push(quote(&spec.url));
 
-    for h in &spec.headers {
+    for h in crate::prepare::final_headers(spec) {
         parts.push("-H".into());
         // `-H 'X:'` trong curl nghĩa là xoá header; header rỗng phải viết `X;`.
         let raw = if h.value.is_empty() {
@@ -65,10 +68,25 @@ pub fn to_curl(spec: &RequestSpec) -> String {
         parts.push(quote(&raw));
     }
 
-    if let Some(body) = &spec.body {
-        // --data-raw: không coi `@` ở đầu là tên file.
-        parts.push("--data-raw".into());
-        parts.push(quote(body));
+    match payload {
+        Payload::None => {}
+        Payload::Raw(body) => {
+            // --data-raw: không coi `@` ở đầu là tên file.
+            parts.push("--data-raw".into());
+            parts.push(quote(&body));
+        }
+        Payload::Multipart(fields) => {
+            for f in fields {
+                if f.file {
+                    parts.push("-F".into());
+                    parts.push(quote(&format!("{}=@{}", f.name, f.value)));
+                } else {
+                    // --form-string: giá trị gửi nguyên văn (không hiểu `@`, `<`, `;type=`).
+                    parts.push("--form-string".into());
+                    parts.push(quote(&format!("{}={}", f.name, f.value)));
+                }
+            }
+        }
     }
 
     if let Some(ms) = spec.timeout_ms {
@@ -286,11 +304,52 @@ struct Builder {
     head: bool,
     timeout_ms: Option<u64>,
     warnings: Vec<String>,
+    auth: Option<Auth>,
+    form: Vec<FormField>,
 }
 
 impl Builder {
     fn warn(&mut self, msg: String) {
         self.warnings.push(msg);
+    }
+
+    /// Bearer token từ `-H 'Authorization: Bearer …'` hoặc `--oauth2-bearer`: đưa vào tab Auth.
+    fn set_bearer(&mut self, token: &str) {
+        if self.auth.is_some() {
+            self.warn("có nhiều Bearer token, chỉ dùng token đầu tiên".into());
+        } else {
+            self.auth = Some(Auth::Bearer {
+                token: token.trim().to_string(),
+            });
+        }
+    }
+
+    /// `-F 'tên=giá trị'`, `-F 'tên=@đường/dẫn;type=…'`; `--form-string` giữ nguyên giá trị.
+    fn add_form(&mut self, raw: &str, literal: bool) {
+        let Some((name, value)) = raw.split_once('=') else {
+            self.warn(format!("-F thiếu dấu '=': {raw}, bỏ qua"));
+            return;
+        };
+        if literal {
+            self.form.push(FormField::text(name, value));
+            return;
+        }
+        // Bỏ các tuỳ chọn kèm theo của curl: `;type=…`, `;filename=…`, `;headers=…`.
+        let cut = [";type=", ";filename=", ";headers=", ";encoder="]
+            .iter()
+            .filter_map(|k| value.find(k))
+            .min()
+            .unwrap_or(value.len());
+        let value = &value[..cut];
+        if let Some(path) = value.strip_prefix('@') {
+            self.form.push(FormField::file(name, path));
+        } else if value.starts_with('<') {
+            self.warn(format!(
+                "chưa hỗ trợ đọc nội dung phần multipart từ file (-F {raw}), bỏ qua"
+            ));
+        } else {
+            self.form.push(FormField::text(name, value));
+        }
     }
 
     fn set_url(&mut self, url: String) {
@@ -337,9 +396,7 @@ impl Builder {
                     format!("Basic {}", base64(creds.as_bytes())),
                 ));
             }
-            "oauth2-bearer" => self
-                .headers
-                .push(Header::new("Authorization", format!("Bearer {v}"))),
+            "oauth2-bearer" => self.set_bearer(&v),
             "user-agent" => self.headers.push(Header::new("User-Agent", v)),
             "referer" => self.headers.push(Header::new("Referer", v)),
             "cookie" => {
@@ -364,7 +421,8 @@ impl Builder {
                 self.timeout_ms = Some((secs * 1000.0).round() as u64);
             }
             "insecure" => self.warn("chưa hỗ trợ -k/--insecure (bỏ qua kiểm tra TLS)".into()),
-            "form" | "form-string" => self.warn(format!("chưa hỗ trợ multipart (-F {v}), bỏ qua")),
+            "form" => self.add_form(&v, false),
+            "form-string" => self.add_form(&v, true),
             other if is_harmless(other) => {}
             other if takes_value(other) => self.warn(format!("bỏ qua --{other} {v}")),
             other => self.warn(format!("bỏ qua cờ không biết --{other}")),
@@ -385,6 +443,12 @@ impl Builder {
                 self.warn(format!(
                     "header '{name}:' trong curl nghĩa là xoá header mặc định, bỏ qua"
                 ));
+            } else if name.eq_ignore_ascii_case("authorization")
+                && value.len() > 7
+                && value[..7].eq_ignore_ascii_case("bearer ")
+            {
+                // Curl đã có token: dùng token đó cho tab Auth (không giữ thêm header trùng).
+                self.set_bearer(&value[7..]);
             } else {
                 self.headers.push(Header::new(name, value));
             }
@@ -439,6 +503,16 @@ impl Builder {
             Some(self.data.join("&"))
         };
 
+        let mut body_kind = None;
+        if !self.form.is_empty() {
+            if body.take().is_some() {
+                self.warn("curl không cho dùng -d cùng -F; dùng phần -F (multipart)".into());
+            }
+            body_kind = Some(BodyKind::Multipart);
+        } else if self.json && body.is_some() {
+            body_kind = Some(BodyKind::Json);
+        }
+
         if self.get
             && let Some(q) = body.take()
         {
@@ -466,7 +540,7 @@ impl Builder {
         let method = match self.method.take() {
             Some(m) => m,
             None if self.head => "HEAD".into(),
-            None if body.is_some() => "POST".into(),
+            None if body.is_some() || !self.form.is_empty() => "POST".into(),
             None => "GET".into(),
         };
 
@@ -477,6 +551,9 @@ impl Builder {
                 headers: self.headers,
                 body,
                 timeout_ms: self.timeout_ms,
+                auth: self.auth,
+                body_kind,
+                form: self.form,
             },
             warnings: self.warnings,
         })
@@ -800,7 +877,7 @@ fn base64(input: &[u8]) -> String {
 }
 
 /// Percent-encode như `curl --data-urlencode`: giữ nguyên `A-Z a-z 0-9 - . _ ~`.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {

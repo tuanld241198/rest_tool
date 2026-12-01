@@ -107,6 +107,7 @@ async fn run(cli: Cli) -> Result<()> {
                 headers,
                 body,
                 timeout_ms,
+                ..Default::default()
             };
             let client = HttpClient::new()?;
             if repeat <= 1 {

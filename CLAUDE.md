@@ -42,6 +42,21 @@ Người dùng yêu cầu (2026-11-30, cập nhật 2026-12-01). Áp dụng cho 
    người dùng tự tạo và review. Claude không merge, không commit/merge/reset/push vào `dev`,
    `main`, `master`. Có góp ý → sửa tiếp trên cùng nhánh, push lại.
 
+## Quy trình release (skill `/release`)
+
+Người dùng yêu cầu (2026-12-01). Luồng: dev → (PR) → master → `release_<version>` → bản cài.
+
+1. Pull master mới nhất, tạo nhánh `release_<version>` **từ master** (không phải dev, không phải
+   `claude/...`), rồi build bản cài từ chính nhánh đó. Tất cả do một lệnh làm:
+   `pwsh -NoProfile -File scripts/release.ps1 -Version X.Y.Z -Push`
+   (Claude không đổi được `master` local nên script dùng `origin/master` sau `git fetch`).
+2. `X.Y.Z` phải trùng version trong `crates/app/Cargo.toml` và `crates/cli/Cargo.toml` trên master.
+   Nâng version là một yêu cầu thường (`/bat-dau` → dev → master), làm trước khi release.
+3. Bản cài: Inno Setup 6 (`installer/rest_tool.iss`), ra `dist/rest-tool-X.Y.Z-setup.exe` + `.sha256`.
+   Người dùng tự cài Inno Setup (`winget install JRSoftware.InnoSetup`).
+4. Không commit/sửa code trên nhánh release; verify FAIL thì sửa qua dev → master rồi release lại.
+   Không tạo tag hay GitHub Release khi người dùng chưa yêu cầu.
+
 Chặn bằng máy, không chỉ bằng luật:
 
 - `scripts/git-hooks/reference-transaction` từ chối mọi thay đổi `refs/heads/main|master|dev` khi có

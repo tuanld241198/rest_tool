@@ -20,9 +20,10 @@ Chỉ làm khi MỌI yêu cầu của người dùng trong lượt này đã xon
    ```powershell
    pwsh -NoProfile -File scripts/needs-verify.ps1
    ```
-   - `VERIFY: KHÔNG CẦN` (chỉ đổi tài liệu/nhật ký/report/skill) và người dùng KHÔNG yêu cầu test:
-     bỏ qua verify, ghi vào report và báo người dùng "không chạy test vì chỉ đổi tài liệu" kèm
-     danh sách file script in ra.
+   - `VERIFY: KHÔNG CẦN` (không đổi file logic nào, hoặc code giống hệt lần verify đầy đủ PASS trước)
+     và người dùng KHÔNG yêu cầu test: bỏ qua verify, ghi vào report và báo người dùng lý do script
+     in ra (không đổi logic code / đã PASS với đúng code này) kèm danh sách file.
+   - Chỉ chạy verify **một lần**, bản đầy đủ, ở bước này. Không chạy `-Quick` trước rồi chạy lại.
    - `VERIFY: CẦN`, hoặc người dùng yêu cầu test: chạy
      ```powershell
      pwsh -NoProfile -File scripts/verify.ps1

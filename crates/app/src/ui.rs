@@ -10,18 +10,23 @@ use eframe::egui::{
 use rest_tool_core::{BodyKind, Item, ItemId};
 
 use crate::config;
+use crate::file_dialog;
 use crate::state::{
-    AppState, AuthMode, Dialog, Editor, FormRow, HeaderRow, MAX_MATCHES, METHODS, ResponseState,
-    Search,
+    AppState, AuthMode, Dialog, Editor, FormRow, HeaderRow, MAX_MATCHES, METHODS, PickTarget,
+    ResponseState, Search,
 };
 use crate::theme::{self, Palette};
 use crate::worker::Worker;
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub struct App {
     pub state: AppState,
     worker: Option<Worker>,
     autoquit: Option<Instant>,
+    /// Hộp thoại chọn file đang mở (trên luồng riêng) và nơi nhận kết quả.
+    pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
 }
 
 impl App {
@@ -35,6 +40,23 @@ impl App {
             state,
             worker: None,
             autoquit,
+            pick: None,
+        }
+    }
+
+    /// Mở hộp thoại chọn file cho yêu cầu đang chờ (nếu chưa có hộp thoại nào mở).
+    fn open_pickers(&mut self, ctx: &egui::Context) {
+        for target in self.state.pick_requests.drain(..) {
+            if self.pick.is_some() {
+                continue;
+            }
+            let filter = match target {
+                PickTarget::Collection => file_dialog::Filter::Json,
+                PickTarget::FormRow(_) => file_dialog::Filter::Any,
+            };
+            let ctx = ctx.clone();
+            let rx = file_dialog::pick_file(filter, move || ctx.request_repaint());
+            self.pick = Some((target, rx));
         }
     }
 
@@ -59,6 +81,18 @@ impl eframe::App for App {
                 self.state.receive(id, result);
             }
         }
+        if let Some((target, rx)) = &self.pick {
+            let result = match rx.try_recv() {
+                Ok(path) => Some(path),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(None), // luồng hộp thoại không chạy được
+            };
+            if let Some(path) = result {
+                let target = *target;
+                self.pick = None;
+                self.state.apply_pick(target, path);
+            }
+        }
         if let Some(deadline) = self.autoquit {
             let now = Instant::now();
             if now >= deadline {
@@ -73,6 +107,7 @@ impl eframe::App for App {
         draw(ui, &mut self.state);
         let ctx = ui.ctx().clone();
         self.dispatch(&ctx);
+        self.open_pickers(&ctx);
     }
 
     /// Màu nền xoá khung hình. Mặc định của eframe là xám gần đen, lộ ra thành vạch tối 1 px
@@ -552,7 +587,19 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             auto_headers_view(ui, &s.editor, &p);
             changed |= headers_editor(ui, &mut s.editor.headers);
         }
-        EditorTab::Body => changed |= body_editor(ui, &mut s.editor, &p),
+        EditorTab::Body => {
+            let can_pick = s.picking.is_none() && file_dialog::available();
+            let mut pick = None;
+            changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick);
+            if let Some(i) = pick {
+                // Lưu thay đổi đang sửa trước, rồi mở hộp thoại cho dòng i.
+                if changed {
+                    s.commit_editor();
+                    changed = false;
+                }
+                s.request_pick(PickTarget::FormRow(i));
+            }
+        }
     }
 
     if changed {
@@ -662,7 +709,14 @@ fn auto_headers_view(ui: &mut Ui, e: &Editor, p: &Palette) {
 }
 
 /// Tab Body: chọn kiểu dữ liệu, rồi sửa nội dung theo kiểu đó.
-fn body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+/// `can_pick`: bật nút "Chọn…" cho dòng file; dòng được bấm ghi vào `pick`.
+fn body_editor(
+    ui: &mut Ui,
+    e: &mut Editor,
+    p: &Palette,
+    can_pick: bool,
+    pick: &mut Option<usize>,
+) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         for kind in BodyKind::ALL {
@@ -683,7 +737,8 @@ fn body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
             ui.label(RichText::new("Request này không gửi body.").color(p.weak));
         }
         BodyKind::Form | BodyKind::Multipart => {
-            changed |= form_editor(ui, &mut e.form, e.body_kind == BodyKind::Multipart);
+            let multipart = e.body_kind == BodyKind::Multipart;
+            changed |= form_editor(ui, &mut e.form, multipart, can_pick, pick);
         }
         _ => changed |= raw_body_editor(ui, e, p),
     }
@@ -738,7 +793,14 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
 }
 
 /// Bảng dòng form-urlencoded / multipart. Multipart: mỗi dòng chọn Text hoặc File (đường dẫn).
-fn form_editor(ui: &mut Ui, rows: &mut Vec<FormRow>, multipart: bool) -> bool {
+/// Dòng file (multipart) có nút "Chọn…" mở hộp thoại chọn file; chỉ số dòng được bấm ghi vào `pick`.
+fn form_editor(
+    ui: &mut Ui,
+    rows: &mut Vec<FormRow>,
+    multipart: bool,
+    can_pick: bool,
+    pick: &mut Option<usize>,
+) -> bool {
     let mut changed = false;
     let mut remove = None;
     ScrollArea::vertical()
@@ -774,7 +836,9 @@ fn form_editor(ui: &mut Ui, rows: &mut Vec<FormRow>, multipart: bool) -> bool {
                     } else {
                         "Giá trị"
                     };
-                    let value_w = (ui.available_width() - 44.0).max(120.0);
+                    let show_pick = multipart && row.file && file_dialog::available();
+                    let reserve = if show_pick { 110.0 } else { 44.0 };
+                    let value_w = (ui.available_width() - reserve).max(120.0);
                     changed |= ui
                         .add(
                             TextEdit::singleline(&mut row.value)
@@ -782,6 +846,16 @@ fn form_editor(ui: &mut Ui, rows: &mut Vec<FormRow>, multipart: bool) -> bool {
                                 .desired_width(value_w),
                         )
                         .changed();
+                    if show_pick {
+                        let r = ui
+                            .add_enabled(can_pick, egui::Button::new("Chọn…"))
+                            .on_hover_text("Mở hộp thoại chọn file");
+                        #[cfg(test)]
+                        ui.data_mut(|d| d.insert_temp(Id::unique(("pick-button", i)), r.rect));
+                        if r.clicked() {
+                            *pick = Some(i);
+                        }
+                    }
                     if ui.small_button("x").on_hover_text("Xoá dòng").clicked() {
                         remove = Some(i);
                     }
@@ -1212,6 +1286,8 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
 
     let mut keep = true;
     let mut ok = false;
+    let can_pick = s.picking.is_none();
+    let mut pick = false;
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -1232,8 +1308,18 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.label(
                         "Đường dẫn file collection (.json). File chưa có sẽ được tạo khi Lưu.",
                     );
-                    let r = ui.add(TextEdit::singleline(path).desired_width(480.0));
-                    ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                    ui.horizontal(|ui| {
+                        let r = ui.add(TextEdit::singleline(path).desired_width(480.0));
+                        ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                        if file_dialog::available()
+                            && ui
+                                .add_enabled(can_pick, egui::Button::new("Chọn file…"))
+                                .on_hover_text("Mở hộp thoại chọn file .json")
+                                .clicked()
+                        {
+                            pick = true;
+                        }
+                    });
                 }
                 Dialog::ImportCurl { text } => {
                     ui.label("Dán lệnh curl (bash hoặc cmd của Chrome):");
@@ -1260,6 +1346,9 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
 
     if !keep {
         return;
+    }
+    if pick {
+        s.request_pick(PickTarget::Collection);
     }
     // Bấm OK: thực hiện; hộp thoại còn mở (Some) nếu dữ liệu chưa hợp lệ.
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
@@ -1509,6 +1598,63 @@ mod tests {
     fn open_body_tab(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
         ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+    }
+
+    fn click_at(ctx: &egui::Context, s: &mut AppState, p: egui::Pos2) {
+        let press = |pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, s, vec![Event::PointerMoved(p)]);
+        frame(ctx, s, vec![press(true)]);
+        frame(ctx, s, vec![press(false)]);
+    }
+
+    /// Nút "Chọn…" chỉ có ở dòng file của multipart; bấm thì xếp yêu cầu mở hộp thoại cho đúng dòng,
+    /// và bị khoá khi đang có hộp thoại mở.
+    #[test]
+    fn pick_button_on_file_row_requests_dialog() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.body_kind = BodyKind::Multipart;
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "note".into(),
+                value: "hi".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "avatar".into(),
+                value: String::new(),
+                file: true,
+            },
+        ];
+        ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+        frame(&ctx, &mut s, vec![]);
+
+        let rect_of = |i: usize| ctx.data(|d| d.get_temp::<Rect>(Id::unique(("pick-button", i))));
+        assert!(rect_of(0).is_none(), "dòng text không có nút Chọn…");
+        let rect = rect_of(1).expect("dòng file có nút Chọn…");
+
+        click_at(&ctx, &mut s, rect.center());
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        // Đang mở hộp thoại: bấm lần nữa không xếp thêm.
+        s.pick_requests.clear();
+        click_at(&ctx, &mut s, rect.center());
+        assert!(s.pick_requests.is_empty());
+
+        // Có kết quả: đường dẫn vào dòng và hiển thị lại được.
+        s.apply_pick(PickTarget::FormRow(1), Some(PathBuf::from("C:\\a.png")));
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.editor.form[1].value, "C:\\a.png");
     }
 
     #[test]

@@ -2,18 +2,17 @@
 .SYNOPSIS
   Quyết định có cần chạy verify (test, bench) không, dựa trên các file đã thay đổi so với dev.
 .DESCRIPTION
-  Người dùng yêu cầu (2026-12-01): thay đổi không ảnh hưởng logic code thì không chạy lại test,
-  trừ khi người dùng yêu cầu. Script này quyết định thay cho việc tự phán đoán, để lần nào cũng
-  theo cùng một luật.
+  Người dùng yêu cầu (2026-12-01, siết lại 2026-12-02): không chạy lại test khi logic code không đổi,
+  trừ khi người dùng yêu cầu. Script này quyết định thay cho việc tự phán đoán.
 
-  Tính các file: đã commit trên nhánh so với điểm tách từ $Base, chưa commit, và file mới chưa track.
-  KHÔNG cần verify khi MỌI file đổi đều thuộc nhóm tài liệu/nhật ký:
-    *.md, docs/, reports/, work/, .claude/skills/, .github/pull_request_template.md
-  Còn lại (crates/, Cargo.toml, Cargo.lock, scripts/, .github/workflows/, .claude/settings.json,
-  .gitignore, ...) thì CẦN verify.
+  "Logic" = danh sách trong scripts/logic-hash.ps1 (-ListPaths): crates/, Cargo.toml, Cargo.lock,
+  cấu hình rustc/clippy/fmt, và chính các bước kiểm (verify.ps1, bench-*.ps1, budgets.json).
+  Mọi file khác (tài liệu, report, skill, release.ps1, installer/, hook, .gitignore, ...) không
+  cần chạy test Rust; script/hook đổi thì kiểm riêng bằng cách hợp lý (xem skill /ket-thuc).
 
-  In ra danh sách file và dòng cuối cùng là `VERIFY: CẦN` hoặc `VERIFY: KHÔNG CẦN`.
-  Mã thoát luôn là 0 (đây là thông tin, không phải lỗi).
+  KHÔNG CẦN khi: không file logic nào đổi so với $Base, HOẶC nội dung code giống hệt lần verify
+  đầy đủ PASS gần nhất (target/.verify-pass-full).
+  Dòng cuối là `VERIFY: CẦN` hoặc `VERIFY: KHÔNG CẦN`. Mã thoát luôn là 0.
 .PARAMETER Base
   Nhánh gốc để so (mặc định origin/dev).
 #>
@@ -31,24 +30,38 @@ $files = @(
     git ls-files --others --exclude-standard
 ) | Where-Object { $_ } | Sort-Object -Unique
 
-$noLogic = '(\.md$)|(^docs/)|(^reports/)|(^work/)|(^\.claude/skills/)|(^\.github/pull_request_template\.md$)'
-
 if ($files.Count -eq 0) {
     Write-Output "Không có file nào thay đổi so với $Base."
     Write-Output 'VERIFY: KHÔNG CẦN'
     exit 0
 }
 
-$logic = @($files | Where-Object { $_ -notmatch $noLogic })
+$logicPaths = @(& "$PSScriptRoot/logic-hash.ps1" -ListPaths)
+function Test-Logic([string]$f) {
+    foreach ($p in $logicPaths) { if ($f -eq $p -or $f.StartsWith("$p/")) { return $true } }
+    return $false
+}
+
+$logic = @($files | Where-Object { Test-Logic $_ })
 foreach ($f in $files) {
-    $tag = if ($f -match $noLogic) { 'tài liệu' } else { 'LOGIC  ' }
+    $tag = if (Test-Logic $f) { 'LOGIC  ' } else { 'không   ' }
     Write-Output ("  [{0}] {1}" -f $tag, $f)
 }
-if ($logic.Count -gt 0) {
-    Write-Output ("{0} file ảnh hưởng logic/công cụ." -f $logic.Count)
-    Write-Output 'VERIFY: CẦN'
-} else {
-    Write-Output 'Chỉ đổi tài liệu/nhật ký/report/skill.'
+if ($logic.Count -eq 0) {
+    Write-Output 'Không đổi code Rust, cấu hình build hay bước kiểm.'
     Write-Output 'VERIFY: KHÔNG CẦN'
+    exit 0
 }
+
+$stampFile = 'target/.verify-pass-full'
+if (Test-Path $stampFile) {
+    $stamp = Get-Content $stampFile -Raw | ConvertFrom-Json
+    if ($stamp.hash -eq (& "$PSScriptRoot/logic-hash.ps1")) {
+        Write-Output ("{0} file logic đổi, nhưng code giống hệt lần verify đầy đủ PASS lúc {1}." -f $logic.Count, $stamp.time)
+        Write-Output 'VERIFY: KHÔNG CẦN'
+        exit 0
+    }
+}
+Write-Output ("{0} file logic đổi, chưa verify với code này." -f $logic.Count)
+Write-Output 'VERIFY: CẦN'
 exit 0

@@ -286,3 +286,84 @@ fn repeat_prints_summary() {
     assert_eq!(v["ok"], 5);
     assert_eq!(v["failed"], 0);
 }
+
+#[test]
+fn col_export_import_three_formats() {
+    let f = temp_file("exch");
+    ok(&["col", "new", &f, "--name", "Gốc"]);
+    ok(&[
+        "col",
+        "add",
+        &f,
+        "Users/List",
+        "--curl",
+        "curl http://h/u -H 'A: <1>'",
+    ]);
+    ok(&["col", "env", "add", &f, "Dev"]);
+    ok(&["col", "env", "set", &f, "Dev", "base", "http://h"]);
+    ok(&["col", "env", "use", &f, "Dev"]);
+    let dir = std::path::Path::new(&f).parent().unwrap().to_path_buf();
+
+    for fmt in ["json", "xml", "postman"] {
+        let out = dir
+            .join(format!("out-{fmt}"))
+            .to_string_lossy()
+            .into_owned();
+        let e = ok(&["col", "export", &f, &out, "--format", fmt]);
+        assert_eq!(e["format"], fmt);
+        assert!(std::path::Path::new(&out).exists());
+
+        // File chưa có: tạo collection mới từ file nhập (tự nhận diện định dạng).
+        let fresh = dir
+            .join(format!("fresh-{fmt}.json"))
+            .to_string_lossy()
+            .into_owned();
+        let i = ok(&["col", "import", &fresh, &out]);
+        assert_eq!(i["imported"], "Gốc");
+        assert_eq!(i["requests"], 1);
+        let show = ok(&["col", "show", &fresh, "Users/List"]);
+        assert_eq!(show["request"]["headers"][0]["value"], "<1>");
+        let env = ok(&["col", "env", "ls", &fresh]);
+        assert_eq!(env["environments"][0]["variables"][0]["value"], "http://h");
+    }
+
+    // File đã có: thêm thành thư mục mới trong --into.
+    let xml = dir.join("out-xml").to_string_lossy().into_owned();
+    let i = ok(&[
+        "col",
+        "import",
+        &f,
+        &xml,
+        "--format",
+        "xml",
+        "--into",
+        "Nhập/XML",
+    ]);
+    assert_eq!(i["path"], json!(["Nhập", "XML", "Gốc"]));
+    let ls = ok(&["col", "ls", &f]);
+    assert_eq!(ls["requests"], 2);
+    ok(&["col", "show", &f, "Nhập/XML/Gốc/Users/List"]);
+
+    // Lỗi: định dạng sai, file nhập hỏng (collection không bị đổi).
+    let before = std::fs::read_to_string(&f).unwrap();
+    let (success, _) = rt_status(&["col", "export", &f, &xml, "--format", "yaml"]);
+    assert!(!success);
+    let broken = dir.join("hong.xml");
+    std::fs::write(&broken, "<collection><request name='a'></collection>").unwrap();
+    let (success, v) = rt(&["col", "import", &f, &broken.to_string_lossy()]);
+    assert!(!success);
+    assert!(v["error"].as_str().unwrap().contains("XML"), "{v}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
+}
+
+/// Chỉ lấy mã thoát (lỗi tham số của clap không in JSON).
+fn rt_status(args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_rt"))
+        .args(args)
+        .output()
+        .expect("chạy rt");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}

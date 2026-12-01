@@ -371,6 +371,15 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// Ô sẽ nhận đường dẫn từ hộp thoại chọn file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickTarget {
+    /// Dòng thứ i của bảng multipart.
+    FormRow(usize),
+    /// Ô đường dẫn trong hộp thoại "Mở collection".
+    Collection,
+}
+
 /// Hộp thoại đang mở.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
@@ -493,6 +502,10 @@ pub struct AppState {
     pub search: Search,
     /// Tăng mỗi khi có response mới, để tìm kiếm biết phải tính lại.
     pub response_gen: u64,
+    /// Yêu cầu mở hộp thoại chọn file đang chờ App xử lý (App có egui::Context để mở và đánh thức).
+    pub pick_requests: Vec<PickTarget>,
+    /// Hộp thoại chọn file đang mở cho mục nào (chỉ mở một hộp thoại một lúc).
+    pub picking: Option<PickTarget>,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -513,6 +526,8 @@ impl AppState {
             dark_mode: false,
             search: Search::default(),
             response_gen: 0,
+            pick_requests: Vec::new(),
+            picking: None,
             in_flight: None,
             next_job: 1,
         }
@@ -638,6 +653,40 @@ impl AppState {
             self.dirty = true;
             self.selected = Some(id);
             self.editor.name = name;
+        }
+    }
+
+    // --- Chọn file -----------------------------------------------------------------------
+
+    /// Xin mở hộp thoại chọn file cho `target`. Bỏ qua nếu đang có hộp thoại khác mở.
+    pub fn request_pick(&mut self, target: PickTarget) {
+        if self.picking.is_none() {
+            self.picking = Some(target);
+            self.pick_requests.push(target);
+        }
+    }
+
+    /// Nhận kết quả hộp thoại. `None` = huỷ: không đổi gì.
+    pub fn apply_pick(&mut self, target: PickTarget, path: Option<PathBuf>) {
+        if self.picking != Some(target) {
+            return;
+        }
+        self.picking = None;
+        let Some(path) = path else { return };
+        let text = path.to_string_lossy().into_owned();
+        match target {
+            PickTarget::FormRow(i) => {
+                if let Some(row) = self.editor.form.get_mut(i) {
+                    row.value = text;
+                    row.file = true;
+                    self.commit_editor();
+                }
+            }
+            PickTarget::Collection => {
+                if let Some(Dialog::OpenCollection { path }) = &mut self.dialog {
+                    *path = text;
+                }
+            }
         }
     }
 
@@ -1349,5 +1398,110 @@ mod tests {
         let id = s.selected.unwrap();
         assert_eq!(s.collection.path_of(id).unwrap(), ["Users", "Mới"]);
         assert!(s.dirty);
+    }
+
+    fn multipart_state() -> (AppState, ItemId) {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        s.editor.body_kind = BodyKind::Multipart;
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "note".into(),
+                value: "hi".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "avatar".into(),
+                value: String::new(),
+                file: true,
+            },
+        ];
+        s.commit_editor();
+        s.dirty = false;
+        (s, list)
+    }
+
+    #[test]
+    fn picked_file_fills_form_row_and_commits() {
+        let (mut s, list) = multipart_state();
+        s.request_pick(PickTarget::FormRow(1));
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        s.apply_pick(
+            PickTarget::FormRow(1),
+            Some(PathBuf::from("C:\\ảnh đại diện.png")),
+        );
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form[1].value, "C:\\ảnh đại diện.png");
+        assert!(s.editor.form[1].file);
+        assert!(s.dirty);
+        let spec = &s.collection.request(list).unwrap().spec;
+        assert!(spec.form[1].file);
+        assert_eq!(spec.form[1].value, "C:\\ảnh đại diện.png");
+    }
+
+    #[test]
+    fn picking_turns_text_row_into_file_row() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(0));
+        s.apply_pick(PickTarget::FormRow(0), Some(PathBuf::from("/tmp/a.txt")));
+        assert!(s.editor.form[0].file);
+        assert_eq!(s.editor.form[0].value, "/tmp/a.txt");
+    }
+
+    #[test]
+    fn cancelled_pick_changes_nothing() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(0));
+        s.apply_pick(PickTarget::FormRow(0), None);
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form[0].value, "hi");
+        assert!(!s.editor.form[0].file);
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn only_one_dialog_at_a_time_and_stale_results_ignored() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(1));
+        s.request_pick(PickTarget::FormRow(0)); // đang mở hộp thoại: bỏ qua
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+
+        // Kết quả không khớp hộp thoại đang mở: bỏ qua.
+        s.apply_pick(PickTarget::FormRow(0), Some(PathBuf::from("x")));
+        assert_eq!(s.editor.form[0].value, "hi");
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        // Dòng đã bị xoá trong lúc chọn: không panic, không đổi gì.
+        s.editor.form.truncate(1);
+        s.apply_pick(PickTarget::FormRow(1), Some(PathBuf::from("y")));
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form.len(), 1);
+    }
+
+    #[test]
+    fn picked_collection_path_goes_into_open_dialog() {
+        let (mut s, ..) = state();
+        s.dialog = Some(Dialog::OpenCollection {
+            path: "cu.json".into(),
+        });
+        s.request_pick(PickTarget::Collection);
+        s.apply_pick(
+            PickTarget::Collection,
+            Some(PathBuf::from("D:\\bộ sưu tập.json")),
+        );
+        assert!(matches!(
+            &s.dialog,
+            Some(Dialog::OpenCollection { path }) if path == "D:\\bộ sưu tập.json"
+        ));
+
+        // Hộp thoại "Mở collection" đã đóng: kết quả bị bỏ qua.
+        s.dialog = None;
+        s.request_pick(PickTarget::Collection);
+        s.apply_pick(PickTarget::Collection, Some(PathBuf::from("z.json")));
+        assert!(s.dialog.is_none());
     }
 }

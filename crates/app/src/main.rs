@@ -8,6 +8,7 @@ mod fonts;
 mod json;
 mod state;
 mod theme;
+mod trim;
 mod ui;
 mod vars;
 mod worker;

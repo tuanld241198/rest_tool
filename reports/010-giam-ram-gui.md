@@ -66,9 +66,9 @@ Chạy thử app thật (collection 1.000 request):
 
 | Chỉ số | Trước | Sau | Ngân sách |
 |--------|-------|-----|-----------|
-| idle ws_mb | 109.5 | 11.7 | 130 |
-| big ws_mb | 112.8 | 7.2 | 130 |
-| sent ws_mb | 110.9 | 6.9 | 130 |
+| idle ws_mb | 109.5 | 11.7 | 130 → 40 |
+| big ws_mb | 112.8 | 7.2 | 130 → 40 |
+| sent ws_mb | 110.9 | 6.9 | 130 → 40 |
 | priv_mb (big/sent) | 110.3 / 109.6 | 110.3 / 109.7 | 125 |
 | binary rest-tool | 6.36 MB | 6.36 MB | 8 MB |
 | CLI rt đỉnh | 7.71 MB | 7.71 MB | 12 MB |
@@ -86,8 +86,8 @@ Không có. Chỉ bật thêm 2 feature của `windows-sys` đã dùng sẵn.
   working set riêng) và RAM vật lý giảm thật; commit charge thì không.
 - Lần trim đầu có thể ghi ~80 MB trang driver ra pagefile (một lần). Mở lại sau khi thu nhỏ có vài ms
   page fault mềm, không thấy giật khi thử.
-- Đề xuất (cần người dùng đồng ý): hạ `gui_ws_max_mb` trong `scripts/budgets.json` từ 130 xuống ~40
-  để giữ mức này.
+- Người dùng đồng ý (2026-12-01): hạ `gui_ws_max_mb` trong `scripts/budgets.json` từ 130 xuống 40.
+  Verify lại PASS: idle 6.5 / big 7.3 / sent 13.5 MB. `ws_mb` là mẫu cuối (sau trim), không phải đỉnh.
 - Linux/macOS chưa trim.
 
 ## Gợi ý mô tả PR

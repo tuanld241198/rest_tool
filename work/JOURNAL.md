@@ -38,3 +38,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 2026-12-01 23:59 | 008 | xong | nhánh claude/20261201-cai-dat-proxy: ProxySettings (core), HttpClient::with_proxy, feature system-proxy chỉ cho GUI; nút bánh răng tự vẽ + hộp thoại Cài đặt, settings.json, worker đổi proxy | full PASS 151 test | (push nhánh)
 - 2026-12-01 009 quy trình release: scripts/release.ps1 + installer/rest_tool.iss + skill /release; verify PASS; ISCC chưa chạy thật (chưa cài Inno Setup).
 - 2026-12-01 010 giảm RAM GUI: driver GL AMD = ~98 MB cố định; trim.rs gọi K32EmptyWorkingSet sau 1 s và khi xuống nền → ws 110 → 7 MB (dùng ~29 MB); priv không đổi; verify PASS.
+- 2026-12-01 010: hạ gui_ws_max_mb 130 → 40 (người dùng đồng ý); verify PASS.

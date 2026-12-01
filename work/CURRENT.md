@@ -1,40 +1,37 @@
 # Đang làm
 
 - Task: (không có)
-- Nhánh: claude/20261201-hop-thoai-chon-file
+- Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-01 15:00
+- Cập nhật: YYYY-MM-DD HH:MM
+- Gốc: main @ <commit>
 
 ## Mục tiêu
 
-Merge origin/dev (4a479a7) vào nhánh, hết xung đột, verify PASS, push.
+(1–2 câu: xong thì cái gì đúng.)
 
 ## Kế hoạch
 
-- [x] fetch, ff dev, merge origin/dev
-- [x] gỡ xung đột state.rs, ui.rs, CURRENT.md, JOURNAL.md (giữ cả hai phía)
-- [x] verify đầy đủ PASS 135 test, commit merge + push
+- [ ] 1. … — điều kiện xong: …
+- [ ] 2. …
 
 ## Bước tiếp theo
 
-Chờ người dùng tạo PR: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-hop-thoai-chon-file?expand=1
+(MỘT hành động cụ thể: lệnh cần chạy hoặc file:dòng cần sửa. Đủ để làm tiếp mà không đọc gì thêm.)
 
 ## Phân tích CodeGraph
 
-Gỡ xung đột, không thêm logic mới: xung đột chỉ là hai khối code đặt cạnh nhau (state.rs) và dòng import (ui.rs).
+(sync/bỏ qua + số file/dòng; lệnh đã chạy; symbol bị ảnh hưởng; test bị ảnh hưởng; quyết định rút ra.
+Hoặc: "không đụng code Rust".)
 
 ## Quyết định đã chốt
 
-- Mỗi yêu cầu: pull dev → nhánh claude/<ngày>-<tên> → hiện tên nhánh → CodeGraph → làm → needs-verify
-  quyết định test → push nhánh, gửi link. Claude không tạo PR, không merge.
-- Request: auth/body_kind/form nằm trong RequestSpec (serde default); mọi logic gửi đi qua core::prepare.
-- Header người dùng tự đặt luôn thắng header tự động.
-- Hộp thoại chọn file: crates/app/src/file_dialog.rs, luồng riêng, một hộp thoại một lúc.
+(Những gì không cần xem lại hay hỏi lại khi tiếp tục.)
+
+## File đã đụng
 
 ## Verify gần nhất
 
-claude/20261201-hop-thoai-chon-file sau merge dev 4a479a7: full PASS 135 test.
-
 ## Chờ người dùng
 
-Tạo PR nhánh hop-thoai-chon-file; dọn các nhánh claude/* đã merge và nhánh main cũ (chưa trả lời).
+Tạo PR cho nhánh claude/20261201-to-mau-bien: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-to-mau-bien?expand=1

@@ -9,6 +9,8 @@ use eframe::egui::{
 };
 use rest_tool_core::{BodyKind, Item, ItemId, Variable};
 
+use crate::vars::VarHit;
+
 use crate::config;
 use crate::file_dialog;
 use crate::state::{
@@ -169,6 +171,7 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
         )
         .show(ui, |ui| editor(ui, s));
     dialogs(ui.ctx(), s);
+    crate::vars::popup(ui.ctx(), s);
 }
 
 fn shortcuts(ui: &Ui, s: &mut AppState) {
@@ -615,6 +618,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     }
 
     let p = Palette::of(ui);
+    let mut url_hit = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let method_color = p.method(&s.editor.method);
@@ -640,15 +644,25 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         let sending = s.is_sending();
         let send_label = if sending { "Đang gửi…" } else { "Gửi" };
         let right_width = 230.0;
-        let url = ui.add(
-            TextEdit::singleline(&mut s.editor.url)
-                .id(url_id)
-                .hint_text("https://api.example.com/…  hoặc dán lệnh curl")
-                .margin(Margin::symmetric(10, 7))
-                .desired_width((ui.available_width() - right_width).max(120.0)),
+        let has_vars = s.editor.url.contains("{{");
+        let field = crate::vars::Field {
+            id: Some(url_id),
+            margin: Some(Margin::symmetric(10, 7)),
+            ..crate::vars::Field::line(
+                "https://api.example.com/…  hoặc {{base_url}}/…  hoặc dán lệnh curl",
+                (ui.available_width() - right_width).max(120.0),
+            )
+        };
+        let url = crate::vars::show(
+            ui,
+            &mut s.editor.url,
+            field,
+            s.collection.variables(),
+            &mut url_hit,
         );
-        // Rê chuột vào URL có {{biến}}: xem URL sau khi thay (chỉ tính khi đang rê).
-        let url = if s.editor.url.contains("{{") {
+        // Rê chuột vào URL có {{biến}} (không giữ Ctrl): xem URL sau khi thay.
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let url = if has_vars && !ctrl {
             let (col, raw) = (&s.collection, &s.editor.url);
             url.on_hover_ui(|ui| {
                 let mut missing = Vec::new();
@@ -718,30 +732,55 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
 
+    let mut pick = None;
+    let mut vc = VarCtx {
+        vars: s.collection.variables(),
+        hit: url_hit,
+    };
     match tab {
-        EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p),
+        EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p, &mut vc),
         EditorTab::Headers => {
             auto_headers_view(ui, &s.editor, &p);
-            changed |= headers_editor(ui, &mut s.editor.headers);
+            changed |= headers_editor(ui, &mut s.editor.headers, &mut vc);
         }
         EditorTab::Body => {
             let can_pick = s.picking.is_none() && file_dialog::available();
-            let mut pick = None;
-            changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick);
-            if let Some(i) = pick {
-                // Lưu thay đổi đang sửa trước, rồi mở hộp thoại cho dòng i.
-                if changed {
-                    s.commit_editor();
-                    changed = false;
-                }
-                s.request_pick(PickTarget::FormRow(i));
-            }
+            changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick, &mut vc);
         }
     }
+    let hit = vc.hit;
 
     if changed {
         s.commit_editor();
     }
+    // Đã lưu thay đổi đang sửa ở trên, giờ mới mở hộp thoại chọn file cho dòng được bấm.
+    if let Some(i) = pick {
+        s.request_pick(PickTarget::FormRow(i));
+    }
+    crate::vars::open_popup(s, hit);
+}
+
+/// Biến của môi trường đang dùng (mượn) + biến đang được Ctrl + rê chuột trong khung hình này.
+struct VarCtx<'a> {
+    vars: &'a [Variable],
+    hit: Option<VarHit>,
+}
+
+/// Ô nhập một dòng có tô biến.
+fn single(
+    ui: &mut Ui,
+    vc: &mut VarCtx,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    crate::vars::show(
+        ui,
+        text,
+        crate::vars::Field::line(hint, width),
+        vc.vars,
+        &mut vc.hit,
+    )
 }
 
 fn body_kind_label(kind: BodyKind) -> &'static str {
@@ -756,7 +795,7 @@ fn body_kind_label(kind: BodyKind) -> &'static str {
 }
 
 /// Tab Auth: chọn kiểu xác thực; trước mắt có Bearer token (JWT).
-fn auth_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+fn auth_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label("Kiểu");
@@ -783,16 +822,16 @@ fn auth_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
         }
         AuthMode::Bearer => {
             ui.label("Token");
-            changed |= ui
-                .add(
-                    TextEdit::multiline(&mut e.token)
-                        .id(Id::unique(TOKEN_ID))
-                        .hint_text("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…")
-                        .font(egui::TextStyle::Monospace)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
+            let field = crate::vars::Field {
+                id: Some(Id::unique(TOKEN_ID)),
+                rows: 3,
+                mono: true,
+                ..crate::vars::Field::line(
+                    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…  hoặc {{token}}",
+                    f32::INFINITY,
                 )
-                .changed();
+            };
+            changed |= crate::vars::show(ui, &mut e.token, field, vc.vars, &mut vc.hit).changed();
             ui.label(
                 RichText::new("Gửi dạng header: Authorization: Bearer <token>")
                     .color(p.weak)
@@ -853,6 +892,7 @@ fn body_editor(
     p: &Palette,
     can_pick: bool,
     pick: &mut Option<usize>,
+    vc: &mut VarCtx,
 ) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
@@ -875,14 +915,14 @@ fn body_editor(
         }
         BodyKind::Form | BodyKind::Multipart => {
             let multipart = e.body_kind == BodyKind::Multipart;
-            changed |= form_editor(ui, &mut e.form, multipart, can_pick, pick);
+            changed |= form_editor(ui, &mut e.form, multipart, can_pick, pick, vc);
         }
-        _ => changed |= raw_body_editor(ui, e, p),
+        _ => changed |= raw_body_editor(ui, e, p, vc),
     }
     changed
 }
 
-fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
+fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) -> bool {
     let mut changed = false;
     let json = e.body_kind == BodyKind::Json;
     let body_id = Id::unique(BODY_ID);
@@ -908,18 +948,24 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette) -> bool {
     ScrollArea::vertical()
         .id_salt("body-scroll")
         .show(ui, |ui| {
+            let vars = vc.vars;
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                let text = buf.as_str();
+                let spans = crate::vars::spans(text, vars);
                 ui.painter()
-                    .layout_job(code_job(ui, buf.as_str(), wrap, json, &[], 0))
+                    .layout_job(code_job(ui, text, wrap, json, &[], 0, &spans))
             };
-            let resp = TextEdit::multiline(&mut e.body)
+            let out = TextEdit::multiline(&mut e.body)
                 .id(body_id)
                 .code_editor()
                 .desired_rows(10)
                 .desired_width(f32::INFINITY)
                 .layouter(&mut layouter)
-                .show(ui)
-                .response;
+                .show(ui);
+            if let Some(h) = crate::vars::hit_test(ui, &out) {
+                vc.hit = Some(h);
+            }
+            let resp = out.response.response;
             changed |= resp.changed();
             // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
             if json && ((pasting && resp.changed()) || resp.lost_focus()) {
@@ -937,6 +983,7 @@ fn form_editor(
     multipart: bool,
     can_pick: bool,
     pick: &mut Option<usize>,
+    vc: &mut VarCtx,
 ) -> bool {
     let mut changed = false;
     let mut remove = None;
@@ -947,13 +994,7 @@ fn form_editor(
                 ui.horizontal(|ui| {
                     changed |= ui.checkbox(&mut row.enabled, "").changed();
                     let name_w = (ui.available_width() * 0.28).clamp(120.0, 260.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.name)
-                                .hint_text("Tên")
-                                .desired_width(name_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
                     if multipart {
                         let label = if row.file { "File" } else { "Text" };
                         if ui
@@ -976,13 +1017,7 @@ fn form_editor(
                     let show_pick = multipart && row.file && file_dialog::available();
                     let reserve = if show_pick { 110.0 } else { 44.0 };
                     let value_w = (ui.available_width() - reserve).max(120.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.value)
-                                .hint_text(hint)
-                                .desired_width(value_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.value, hint, value_w).changed();
                     if show_pick {
                         let r = ui
                             .add_enabled(can_pick, egui::Button::new("Chọn…"))
@@ -1013,7 +1048,7 @@ fn form_editor(
     changed
 }
 
-fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
+fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>, vc: &mut VarCtx) -> bool {
     let mut changed = false;
     let mut remove = None;
     ScrollArea::vertical()
@@ -1024,21 +1059,9 @@ fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
                 ui.horizontal(|ui| {
                     changed |= ui.checkbox(&mut row.enabled, "").changed();
                     let name_w = (ui.available_width() * 0.32).clamp(140.0, 300.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.name)
-                                .hint_text("Tên")
-                                .desired_width(name_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
                     let value_w = (ui.available_width() - 44.0).max(120.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.value)
-                                .hint_text("Giá trị")
-                                .desired_width(value_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.value, "Giá trị", value_w).changed();
                     if ui.small_button("x").on_hover_text("Xoá header").clicked() {
                         remove = Some(i);
                     }
@@ -1159,6 +1182,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                                 color_json,
                                 marks,
                                 search.current,
+                                &[],
                             ))
                         };
                         let mut text: &str = &v.body;
@@ -1218,6 +1242,7 @@ pub fn code_job(
     color_json: bool,
     marks: &[(usize, usize)],
     current: usize,
+    vars: &[crate::vars::VarSpan],
 ) -> LayoutJob {
     let p = Palette::of(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -1252,10 +1277,11 @@ pub fn code_job(
             };
             if end <= pos || !text.is_char_boundary(end) {
                 // Chỗ khớp cũ không còn khớp văn bản: vẽ phần còn lại không tô nền.
-                job.append(&text[pos..e], 0.0, fmt(&font, color, Color32::TRANSPARENT));
+                let f = fmt(&font, color, Color32::TRANSPARENT);
+                crate::vars::append(&mut job, text, pos, e, &f, vars, &p);
                 return;
             }
-            job.append(&text[pos..end], 0.0, fmt(&font, color, bg));
+            crate::vars::append(&mut job, text, pos, end, &fmt(&font, color, bg), vars, &p);
             pos = end;
         }
     };
@@ -1674,6 +1700,82 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Biến…"), "{texts:?}");
     }
 
+    /// Khung hình với chuột tại `pos` và Ctrl đang giữ (hoặc không).
+    fn hover(ctx: &egui::Context, s: &mut AppState, pos: egui::Pos2, ctrl: bool) {
+        let modifiers = if ctrl {
+            egui::Modifiers::COMMAND
+        } else {
+            egui::Modifiers::NONE
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events: vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| draw(ui, s))
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn ctrl_hover_on_url_variable_opens_popup_to_view_and_edit_it() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        s.collection
+            .environment_mut("Dev")
+            .unwrap()
+            .set("tv360_host", "http://h");
+        s.use_environment(Some("Dev"));
+        s.dirty = false;
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.url = "{{tv360_host}}/p/{{thieu}}".into();
+        frame(&ctx, &mut s, vec![]);
+        let url = ctx.read_response(Id::unique(URL_ID)).unwrap().rect;
+        // Lề trái ô URL là 10 px: điểm này nằm trên "{{tv360_host}}".
+        let on_var = pos2(url.left() + 24.0, url.center().y);
+
+        hover(&ctx, &mut s, on_var, false);
+        hover(&ctx, &mut s, on_var, false);
+        assert_eq!(s.var_popup, None, "không giữ Ctrl thì không mở popup");
+
+        hover(&ctx, &mut s, on_var, true);
+        hover(&ctx, &mut s, on_var, true);
+        let popup = s.var_popup.clone().expect("Ctrl + rê chuột mở popup");
+        assert_eq!(popup.name, "tv360_host");
+
+        // Popup vẽ được và sửa được giá trị (ghi thẳng vào môi trường đang dùng).
+        ctx.memory_mut(|m| m.request_focus(Id::unique(crate::vars::POPUP_VALUE_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text(":8080".into())]);
+        assert_eq!(
+            s.collection.active_environment().unwrap().get("tv360_host"),
+            Some("http://h:8080")
+        );
+        assert!(s.dirty);
+        assert!(s.copy_as_curl().contains("http://h:8080/p/"));
+
+        // Chuột rời đi, nhả Ctrl: popup vẫn mở để sửa tiếp; Esc thì đóng.
+        hover(&ctx, &mut s, pos2(600.0, 700.0), false);
+        assert!(s.var_popup.is_some());
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert_eq!(s.var_popup, None);
+
+        // Biến thiếu (nằm sau): rê dần sang phải đến khi gặp; popup cho thêm vào môi trường.
+        for i in 0..40 {
+            let p = pos2(url.left() + 10.0 + i as f32 * 8.0, url.center().y);
+            hover(&ctx, &mut s, p, true);
+            hover(&ctx, &mut s, p, true);
+            if s.var_popup.as_ref().is_some_and(|v| v.name == "thieu") {
+                break;
+            }
+        }
+        assert_eq!(s.var_popup.as_ref().unwrap().name, "thieu");
+        assert!(s.active_variable_mut("thieu").is_none());
+        s.add_active_variable("thieu");
+        assert_eq!(s.active_variable_mut("thieu").unwrap().value, "");
+    }
+
     fn key(k: Key, modifiers: egui::Modifiers) -> Event {
         Event::Key {
             key: k,
@@ -1756,7 +1858,7 @@ mod tests {
         let mark = (val + 1, val + 1 + "Hà".len());
         let mut checked = false;
         ctx.run_ui(RawInput::default(), |ui| {
-            let job = code_job(ui, text, 500.0, true, &[mark], 0);
+            let job = code_job(ui, text, 500.0, true, &[mark], 0, &[]);
             assert_eq!(job.text, text, "không đổi nội dung");
             assert_eq!(color_at(&job, key).0, p.json(crate::json::Kind::Key));
             assert_eq!(color_at(&job, val).0, p.json(crate::json::Kind::Str));
@@ -1767,7 +1869,7 @@ mod tests {
             assert_ne!(bg, Color32::TRANSPARENT);
             assert_eq!(color_at(&job, val).1, Color32::TRANSPARENT);
 
-            let plain = code_job(ui, text, 500.0, false, &[], 0);
+            let plain = code_job(ui, text, 500.0, false, &[], 0, &[]);
             assert_eq!(plain.sections.len(), 1, "không phải JSON thì không tô màu");
             checked = true;
         })

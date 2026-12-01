@@ -90,40 +90,49 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['{', '}', '"', '\n', '\r'])
 }
 
+/// Gọi `f(start, end, tên)` cho mỗi chỗ dùng biến `{{tên}}` trong `text`, theo thứ tự.
+/// `start..end` là vị trí byte, tính cả hai cặp ngoặc. Dùng chung cho việc thay biến và tô màu
+/// biến trong giao diện, để hai nơi luôn hiểu giống nhau thế nào là một biến.
+pub fn for_each_ref(text: &str, mut f: impl FnMut(usize, usize, &str)) {
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find("{{") {
+        let after = pos + rel + 2;
+        let Some(len) = text[after..].find("}}") else {
+            return;
+        };
+        let name = text[after..after + len].trim();
+        if !valid_name(name) {
+            // Không phải biến: đọc tiếp ngay sau "{{" (bên trong có thể còn biến thật).
+            pos = after;
+            continue;
+        }
+        let end = after + len + 2;
+        f(pos + rel, end, name);
+        pos = end;
+    }
+}
+
 /// Thay `{{tên}}` trong `text`. Tên biến không có được thêm vào `missing` (không trùng lặp).
 pub fn substitute<'t>(text: &'t str, vars: &[Variable], missing: &mut Vec<String>) -> Cow<'t, str> {
     if !text.contains("{{") {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
-            out.push_str("{{");
-            rest = after;
-            break;
-        };
-        let name = after[..end].trim();
-        if !valid_name(name) {
-            // Không phải biến: giữ "{{" và đọc tiếp ngay sau đó (bên trong có thể còn biến thật).
-            out.push_str("{{");
-            rest = after;
-            continue;
-        }
+    let mut last = 0;
+    for_each_ref(text, |start, end, name| {
+        out.push_str(&text[last..start]);
         match lookup(vars, name) {
             Some(value) => out.push_str(value),
             None => {
                 if !missing.iter().any(|m| m == name) {
                     missing.push(name.to_string());
                 }
-                out.push_str(&rest[start..start + 2 + end + 2]);
+                out.push_str(&text[start..end]);
             }
         }
-        rest = &after[end + 2..];
-    }
-    out.push_str(rest);
+        last = end;
+    });
+    out.push_str(&text[last..]);
     Cow::Owned(out)
 }
 
@@ -216,6 +225,15 @@ mod tests {
         // Biến thật nằm sau "{{" lạc vẫn được thay.
         assert_eq!(sub("{{ {{token}} }}").0, "{{ abc }}");
         assert!(sub("{{").1.is_empty());
+    }
+
+    #[test]
+    fn for_each_ref_reports_byte_ranges_including_braces() {
+        let text = "Ả{{ a }}x{{b}}{{";
+        let mut found = Vec::new();
+        for_each_ref(text, |s, e, n| found.push((s, e, n.to_string())));
+        assert_eq!(found, [(3, 10, "a".into()), (11, 16, "b".into())]);
+        assert_eq!(&text[3..10], "{{ a }}");
     }
 
     #[test]

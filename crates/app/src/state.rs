@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
     Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
-    RequestSpec, ResponseData, parse_curl, prepare, to_curl,
+    RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
 };
 
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
@@ -409,6 +409,14 @@ pub enum Dialog {
     Environments(EnvDraft),
 }
 
+/// Popup xem/sửa một biến (mở bằng Ctrl + rê chuột lên `{{tên}}`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarPopup {
+    pub name: String,
+    /// Vị trí trên màn hình (x, y).
+    pub pos: (f32, f32),
+}
+
 /// Bản nháp của hộp thoại "Môi trường".
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvDraft {
@@ -494,6 +502,8 @@ pub struct AppState {
     pub curl_warnings: Vec<String>,
     pub status: Option<Status>,
     pub dialog: Option<Dialog>,
+    /// Popup biến đang mở.
+    pub var_popup: Option<VarPopup>,
     /// Request đang chờ gửi đi; App lấy ra và chuyển cho worker.
     pub outbox: Vec<(u64, RequestSpec)>,
     /// Giao diện tối (mặc định sáng).
@@ -522,6 +532,7 @@ impl AppState {
             curl_warnings: Vec::new(),
             status: None,
             dialog: None,
+            var_popup: None,
             outbox: Vec::new(),
             dark_mode: false,
             search: Search::default(),
@@ -625,6 +636,7 @@ impl AppState {
     }
 
     fn clear_selection(&mut self) {
+        self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
         self.response = ResponseState::None;
@@ -782,6 +794,28 @@ impl AppState {
                 Some(n) => format!("Đang dùng môi trường {n}"),
                 None => "Không dùng môi trường".into(),
             });
+        }
+    }
+
+    /// Biến tên `name` (đầu tiên, kể cả đang tắt) của môi trường đang dùng.
+    pub fn active_variable_mut(&mut self, name: &str) -> Option<&mut Variable> {
+        let env = self.collection.active_env.clone()?;
+        self.collection
+            .environment_mut(&env)
+            .ok()?
+            .variables
+            .iter_mut()
+            .find(|v| v.name == name)
+    }
+
+    /// Thêm biến rỗng `name` vào môi trường đang dùng (từ popup biến).
+    pub fn add_active_variable(&mut self, name: &str) {
+        let Some(env) = self.collection.active_env.clone() else {
+            return;
+        };
+        if let Ok(e) = self.collection.environment_mut(&env) {
+            e.set(name, "");
+            self.dirty = true;
         }
     }
 

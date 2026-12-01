@@ -49,6 +49,8 @@ file cũ đọc/ghi không đổi.
 | 8 | GUI: chọn môi trường ở thanh trên; hộp thoại "Biến…" sửa môi trường/biến trên bản nháp, OK mới ghi | `state.rs::environments_dialog_draft_applies_only_on_ok_and_keeps_active_on_rename`, `ui.rs::top_bar_shows_active_environment_and_resolved_url_renders`, `every_screen_state_renders_without_panic` |
 | 9 | GUI: Gửi và Copy as cURL dùng biến của môi trường đang dùng; thiếu biến thì báo | `send_and_copy_curl_use_active_environment_without_changing_saved_request`, `missing_variables_are_reported_but_request_is_still_sent` |
 | 10 | Ngân sách RAM/binary vẫn đạt | `scripts/verify.ps1` (bench) |
+| 11 | (007b) `{{biến}}` trong URL, header, form, token, body được tô màu + gạch chân: có giá trị → màu nhấn, thiếu/tắt → đỏ | `vars::tests::spans_mark_defined_and_missing_variables`, `append_colors_and_underlines_only_variable_parts` |
+| 12 | (007b) Giữ Ctrl + rê chuột lên biến → popup tên, môi trường, ô sửa giá trị (ghi thẳng vào môi trường đang dùng); biến thiếu → nút "Thêm biến"; popup giữ mở khi nhả Ctrl, đóng bằng Esc/×/bấm ra ngoài | `ui::tests::ctrl_hover_on_url_variable_opens_popup_to_view_and_edit_it` |
 
 ## Ngoài phạm vi
 

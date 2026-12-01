@@ -9,6 +9,7 @@ mod json;
 mod state;
 mod theme;
 mod ui;
+mod vars;
 mod worker;
 
 use std::path::PathBuf;

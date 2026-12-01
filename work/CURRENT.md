@@ -1,22 +1,27 @@
 # Đang làm
 
 - Task: (không có)
-- Nhánh: (chưa có — tạo bằng /bat-dau)
+- Nhánh: claude/20261201-hop-thoai-chon-file
 - Trạng thái: idle
-- Cập nhật: 2026-12-01 11:30
+- Cập nhật: 2026-12-01 15:00
 
 ## Mục tiêu
 
+Merge origin/dev (4a479a7) vào nhánh, hết xung đột, verify PASS, push.
+
 ## Kế hoạch
+
+- [x] fetch, ff dev, merge origin/dev
+- [x] gỡ xung đột state.rs, ui.rs, CURRENT.md, JOURNAL.md (giữ cả hai phía)
+- [x] verify đầy đủ PASS 135 test, commit merge + push
 
 ## Bước tiếp theo
 
-Chờ người dùng tạo PR cho nhánh claude/20261201-hop-thoai-chon-file:
-https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-hop-thoai-chon-file?expand=1
+Chờ người dùng tạo PR: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-hop-thoai-chon-file?expand=1
 
 ## Phân tích CodeGraph
 
-(không có task đang làm)
+Gỡ xung đột, không thêm logic mới: xung đột chỉ là hai khối code đặt cạnh nhau (state.rs) và dòng import (ui.rs).
 
 ## Quyết định đã chốt
 
@@ -28,7 +33,7 @@ https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-hop-thoa
 
 ## Verify gần nhất
 
-claude/20261201-hop-thoai-chon-file: full PASS 116 test.
+claude/20261201-hop-thoai-chon-file sau merge dev 4a479a7: full PASS 135 test.
 
 ## Chờ người dùng
 

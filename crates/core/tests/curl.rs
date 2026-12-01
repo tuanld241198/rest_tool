@@ -454,6 +454,15 @@ fn get_flag_moves_data_to_query() {
 }
 
 #[test]
+fn url_starting_with_variable_gets_no_scheme_prefix() {
+    assert_eq!(parse("curl '{{base_url}}/u'").url, "{{base_url}}/u");
+    assert_eq!(
+        parse("curl example.com/{{id}}").url,
+        "http://example.com/{{id}}"
+    );
+}
+
+#[test]
 fn head_user_agent_referer_cookie_user_url_timeout() {
     let s = parse(
         "curl -I -u alice:s3cret -A ua/1 -e http://ref -b 'a=1; b=2' --url example.com:8080/p -m 2.5",

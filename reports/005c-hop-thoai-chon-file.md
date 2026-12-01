@@ -75,6 +75,23 @@
 - Bản macOS chưa có bộ lọc `.json` và chưa chạy thử trên máy Mac.
 - Test hộp thoại thật chỉ chạy trên Windows, vì nó điều khiển cửa sổ hộp thoại.
 
+## Gỡ xung đột với dev (biến môi trường, PR #7)
+
+- Đã merge origin/dev 4a479a7 vào nhánh.
+- Các chỗ xung đột:
+  - `state.rs`: khối "Chọn file" và doc comment mới của `copy_as_curl` nằm cạnh nhau. Giữ cả hai, đưa khối chọn file lên trước mục curl.
+  - `ui.rs`: dòng import, gộp `EnvDraft` và `PickTarget`.
+  - `work/CURRENT.md`, `work/JOURNAL.md`: giữ cả hai phía.
+- Không có dấu xung đột nào còn sót lại.
+- Kết quả verify sau merge: **PASS**, 135 test (dev 128 + 7 test của nhánh này).
+
+| Chỉ số | Sau merge | Ngân sách |
+|--------|-----------|-----------|
+| `rt.exe` | 2.15 MB (tăng do phần biến môi trường của dev) | 3 MB |
+| `rt` RAM đỉnh | 7.66 MB | 12 MB |
+| `rest-tool.exe` | 6.31 MB | 8 MB |
+| GUI WS (rảnh / 1.000 req / gửi) | 68 / 81 / 122 MB | 130 MB |
+
 ## Gợi ý mô tả PR
 
 **Thêm hộp thoại chọn file**

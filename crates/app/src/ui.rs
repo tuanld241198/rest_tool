@@ -7,13 +7,13 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
-use rest_tool_core::{BodyKind, Item, ItemId};
+use rest_tool_core::{BodyKind, Item, ItemId, Variable};
 
 use crate::config;
 use crate::file_dialog;
 use crate::state::{
-    AppState, AuthMode, Dialog, Editor, FormRow, HeaderRow, MAX_MATCHES, METHODS, PickTarget,
-    ResponseState, Search,
+    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
+    PickTarget, ResponseState, Search,
 };
 use crate::theme::{self, Palette};
 use crate::worker::Worker;
@@ -241,8 +241,131 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
             if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
                 s.save();
             }
+            ui.add_space(8.0);
+            environment_picker(ui, s);
         });
     });
+}
+
+/// Chọn môi trường đang dùng + nút mở hộp thoại sửa biến (bố cục phải sang trái).
+fn environment_picker(ui: &mut Ui, s: &mut AppState) {
+    if ui
+        .button("Biến…")
+        .on_hover_text("Sửa môi trường và biến {{tên}}")
+        .clicked()
+    {
+        s.dialog = Some(Dialog::Environments(EnvDraft::of(&s.collection)));
+    }
+    let current = s
+        .collection
+        .active_environment()
+        .map_or("Không có môi trường", |e| e.name.as_str())
+        .to_string();
+    let mut choice: Option<Option<String>> = None;
+    ComboBox::from_id_salt("environment")
+        .selected_text(current)
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            let active = s.collection.active_env.as_deref();
+            if ui
+                .selectable_label(active.is_none(), "Không có môi trường")
+                .clicked()
+            {
+                choice = Some(None);
+            }
+            for e in &s.collection.environments {
+                if ui
+                    .selectable_label(active == Some(e.name.as_str()), &e.name)
+                    .clicked()
+                {
+                    choice = Some(Some(e.name.clone()));
+                }
+            }
+        });
+    if let Some(name) = choice {
+        s.use_environment(name.as_deref());
+    }
+}
+
+/// Nội dung hộp thoại Môi trường: danh sách môi trường, tên, "đang dùng", bảng biến.
+fn environments_dialog(ui: &mut Ui, d: &mut EnvDraft) {
+    ui.label(
+        RichText::new("Dùng trong request dạng {{tên}}: URL, header, body, form, token.").small(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for i in 0..d.envs.len() {
+            let mut label = d.envs[i].name.clone();
+            if d.active == Some(i) {
+                label.push_str(" ✓");
+            }
+            if ui.selectable_label(d.current == i, label).clicked() {
+                d.current = i;
+            }
+        }
+        let r = ui.add(
+            TextEdit::singleline(&mut d.new_name)
+                .hint_text("Môi trường mới")
+                .desired_width(140.0),
+        );
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if ui.button("+ Thêm").clicked() || enter {
+            d.add();
+        }
+    });
+    ui.separator();
+    if d.envs.is_empty() {
+        ui.weak("Chưa có môi trường. Nhập tên (ví dụ Dev) rồi bấm + Thêm.");
+        return;
+    }
+    let i = d.current.min(d.envs.len() - 1);
+    d.current = i;
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        ui.label("Tên:");
+        ui.add(TextEdit::singleline(&mut d.envs[i].name).desired_width(180.0));
+        let mut is_active = d.active == Some(i);
+        if ui.checkbox(&mut is_active, "Đang dùng").changed() {
+            d.active = is_active.then_some(i);
+        }
+        remove = ui.button("Xoá môi trường").clicked();
+    });
+    if remove {
+        d.remove_current();
+        return;
+    }
+    ui.add_space(4.0);
+    let vars = &mut d.envs[i].variables;
+    let mut remove_var = None;
+    ScrollArea::vertical()
+        .id_salt("env-vars")
+        .max_height(320.0)
+        .show(ui, |ui| {
+            for (j, v) in vars.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut v.enabled, "");
+                    ui.add(
+                        TextEdit::singleline(&mut v.name)
+                            .hint_text("Tên biến")
+                            .desired_width(180.0),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut v.value)
+                            .hint_text("Giá trị")
+                            .desired_width(320.0),
+                    );
+                    if ui.small_button("x").on_hover_text("Xoá biến").clicked() {
+                        remove_var = Some(j);
+                    }
+                });
+            }
+            if ui.button("+ Biến").clicked() {
+                vars.push(Variable::new("", ""));
+            }
+        });
+    if let Some(j) = remove_var {
+        vars.remove(j);
+    }
 }
 
 fn status_bar(ui: &mut Ui, s: &AppState) {
@@ -524,6 +647,20 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                 .margin(Margin::symmetric(10, 7))
                 .desired_width((ui.available_width() - right_width).max(120.0)),
         );
+        // Rê chuột vào URL có {{biến}}: xem URL sau khi thay (chỉ tính khi đang rê).
+        let url = if s.editor.url.contains("{{") {
+            let (col, raw) = (&s.collection, &s.editor.url);
+            url.on_hover_ui(|ui| {
+                let mut missing = Vec::new();
+                let resolved = rest_tool_core::env::substitute(raw, col.variables(), &mut missing);
+                ui.label(resolved.as_ref());
+                if !missing.is_empty() {
+                    ui.label(format!("Thiếu biến: {}", missing.join(", ")));
+                }
+            })
+        } else {
+            url
+        };
         if url.changed() {
             changed = true;
             if AppState::looks_like_curl(&s.editor.url) {
@@ -1282,6 +1419,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
         Dialog::ImportCurl { .. } => "Import cURL",
         Dialog::OpenCollection { .. } => "Mở collection",
         Dialog::ConfirmDelete { .. } => "Xoá",
+        Dialog::Environments(_) => "Môi trường",
     };
 
     let mut keep = true;
@@ -1333,6 +1471,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                 Dialog::ConfirmDelete { label, .. } => {
                     ui.label(format!("Xoá \"{label}\"? Xoá thư mục sẽ xoá cả bên trong."));
                 }
+                Dialog::Environments(d) => environments_dialog(ui, d),
             }
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -1381,6 +1520,11 @@ fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
             }
         }
         Dialog::ConfirmDelete { id, .. } => s.delete(id),
+        Dialog::Environments(d) => {
+            if let Err(d) = s.apply_environments(d) {
+                return Some(Dialog::Environments(d));
+            }
+        }
         // Tên/đường dẫn trống: giữ hộp thoại mở.
         other => return Some(other),
     }
@@ -1483,6 +1627,15 @@ mod tests {
                 id,
                 label: "z".into(),
             },
+            Dialog::Environments(EnvDraft::default()),
+            Dialog::Environments(EnvDraft {
+                envs: vec![rest_tool_core::Environment {
+                    name: "Dev".into(),
+                    variables: vec![Variable::new("base_url", "http://h")],
+                }],
+                active: Some(0),
+                ..Default::default()
+            }),
         ] {
             s.dialog = Some(d.clone());
             frame(&ctx, &mut s, vec![]);
@@ -1492,6 +1645,33 @@ mod tests {
         s.dialog = None;
         s.response = ResponseState::Failed("hết giờ".into());
         frame(&ctx, &mut s, vec![]);
+    }
+
+    #[test]
+    fn top_bar_shows_active_environment_and_resolved_url_renders() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        s.collection
+            .environment_mut("Dev")
+            .unwrap()
+            .set("base_url", "http://h");
+        s.use_environment(Some("Dev"));
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.url = "{{base_url}}/p".into();
+        frame(&ctx, &mut s, vec![]);
+        let out = ctx.run_ui(RawInput::default(), |ui| draw(ui, &mut s));
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Dev"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Biến…"), "{texts:?}");
     }
 
     fn key(k: Key, modifiers: egui::Modifiers) -> Event {

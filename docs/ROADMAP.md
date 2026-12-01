@@ -10,7 +10,7 @@
 | 005c | Hộp thoại chọn file (dòng file multipart, mở collection) | Xong trên nhánh — [report](../reports/005c-hop-thoai-chon-file.md) |
 | 005b | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
 | 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
-| 007 | Biến môi trường (`{{base_url}}`) cho collection | Chưa làm |
+| 007 | [Biến môi trường (`{{base_url}}`) cho collection](tasks/007-environments.md) | Xong trên nhánh — [report](../reports/007-environments.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.
 Quyết định kỹ thuật: [ADR 0002 egui](adr/0002-gui-egui.md), [ADR 0003 collection 1 file](adr/0003-collection-format.md).

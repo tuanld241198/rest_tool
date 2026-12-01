@@ -35,9 +35,13 @@ Người dùng yêu cầu (2026-11-30, cập nhật 2026-12-01). Áp dụng cho 
    dùng link `https://github.com/tuanld241198/rest_tool/compare/dev...<nhánh>?expand=1`.
    **Luôn hiện tên nhánh** cho người dùng: lúc tạo nhánh và ở dòng đầu khi kết thúc
    (`**Nhánh: \`claude/...\`**`).
-   **Không chạy lại test khi thay đổi không ảnh hưởng logic code**, trừ khi người dùng yêu cầu:
-   `scripts/needs-verify.ps1` quyết định (chỉ đổi `*.md`, `docs/`, `reports/`, `work/`,
-   `.claude/skills/`, mẫu PR → `VERIFY: KHÔNG CẦN`). Không tự phán đoán.
+   **Không chạy lại test khi logic code không đổi**, trừ khi người dùng yêu cầu (siết lại 2026-12-02):
+   `scripts/needs-verify.ps1` quyết định. "Logic" chỉ gồm danh sách trong `scripts/logic-hash.ps1`
+   (`crates/`, `Cargo.*`, cấu hình rustc/clippy/fmt, `verify.ps1`, `bench-*.ps1`, `budgets.json`);
+   đổi tài liệu, skill, `release.ps1`, `installer/`, hook, `.gitignore` → `VERIFY: KHÔNG CẦN`.
+   Code giống hệt lần verify PASS trước (so nội dung, không so thời gian) → `verify.ps1` tự bỏ qua.
+   Cách chạy test của Claude: **một lần verify đầy đủ ở cuối**, không chạy `-Quick` rồi chạy lại bản đủ;
+   test lẻ (`cargo test -p … --test …`) chỉ khi cần kiểm một điều cụ thể đang sửa.
 5. **Claude KHÔNG tạo pull request** (không `gh pr create`, không connector `create_pull_request`):
    người dùng tự tạo và review. Claude không merge, không commit/merge/reset/push vào `dev`,
    `main`, `master`. Có góp ý → sửa tiếp trên cùng nhánh, push lại.
@@ -169,5 +173,6 @@ pwsh -NoProfile -File scripts/verify.ps1 -Quick   # bỏ bench, dùng khi đang 
 cargo run -p rt -- send http://127.0.0.1:PORT/hello
 ```
 
-Hook Stop (`scripts/hooks/stop-verify.ps1`) tự chạy `verify -Quick` khi code Rust thay đổi
-và chặn kết thúc lượt nếu fail.
+Hook Stop (`scripts/hooks/stop-verify.ps1`) tự chạy `verify -Quick` khi code Rust khác origin/dev
+và khác lần verify PASS gần nhất (so theo nội dung, `git switch` không làm chạy lại), chặn kết thúc
+lượt nếu fail. `verify.ps1 -Force` để chạy lại dù code không đổi.

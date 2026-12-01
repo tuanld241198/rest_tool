@@ -54,8 +54,9 @@ Người dùng yêu cầu (2026-12-01). Luồng: dev → (PR) → master → `re
    `claude/...`), rồi build bản cài từ chính nhánh đó. Tất cả do một lệnh làm:
    `pwsh -NoProfile -File scripts/release.ps1 -Version X.Y.Z -Push`
    (Claude không đổi được `master` local nên script dùng `origin/master` sau `git fetch`).
-2. `X.Y.Z` phải trùng version trong `crates/app/Cargo.toml` và `crates/cli/Cargo.toml` trên master.
-   Nâng version là một yêu cầu thường (`/bat-dau` → dev → master), làm trước khi release.
+2. Version **không** lấy từ `Cargo.toml` và không cần commit nâng version (người dùng chọn 2026-12-01):
+   script đặt biến `RT_VERSION=X.Y.Z` lúc build, `rest_tool_core::VERSION` đọc nó (User-Agent, bản cài).
+   `X.Y.Z` phải lớn hơn mọi nhánh `release_*` đã có. Không tạo nhánh/PR nâng version trong Cargo.toml.
 3. Bản cài: Inno Setup 6 (`installer/rest_tool.iss`), ra `dist/rest-tool-X.Y.Z-setup.exe` + `.sha256`.
    Người dùng tự cài Inno Setup (`winget install JRSoftware.InnoSetup`).
 4. Không commit/sửa code trên nhánh release; verify FAIL thì sửa qua dev → master rồi release lại.

@@ -8,16 +8,16 @@ description: Tạo bản release của rest_tool - pull master mới nhất, t�
 Khác quy trình thường: KHÔNG dùng `/bat-dau` (không tách từ dev, không tạo nhánh `claude/...`).
 Nhánh release tách từ **master**, vì master là code đã được người dùng review và merge.
 
-1. Hỏi version nếu người dùng chưa nói. Version phải trùng `version` trong `crates/app/Cargo.toml`
-   và `crates/cli/Cargo.toml` **trên master** (script tự kiểm). Muốn version mới hơn thì phải nâng
-   version qua quy trình thường (`/bat-dau` → PR vào dev → người dùng merge dev vào master) trước.
+1. Hỏi version nếu người dùng chưa nói. Version phải lớn hơn mọi nhánh `release_*` đã có (script tự
+   kiểm). **Không** nâng version trong `Cargo.toml`, không tạo nhánh/PR cho việc đó: script đặt
+   `RT_VERSION=<X.Y.Z>` lúc build và `rest_tool_core::VERSION` lấy giá trị này.
 2. Cây làm việc phải sạch (`git status --short` rỗng). Có việc dở thì hỏi người dùng.
 3. Chạy (mất vài phút: verify đầy đủ + build release; chạy nền nếu cần):
    ```powershell
    pwsh -NoProfile -File scripts/release.ps1 -Version <X.Y.Z> -Push
    ```
    Script làm: kiểm tra trước (version, cây sạch, Inno Setup, nhánh chưa tồn tại) → `git fetch` →
-   `git switch -c release_<X.Y.Z> origin/master` → `verify.ps1` → `cargo build --release --locked`
+   `git switch -c release_<X.Y.Z> origin/master` → đặt `RT_VERSION` → `verify.ps1` → `cargo build --release --locked`
    → `dist/rest-tool-<X.Y.Z>-setup.exe` + `.sha256` → push nhánh.
    - Claude không được đổi `master` local (hook chặn), nên script chỉ dùng `origin/master` sau khi
      fetch; người dùng tự chạy thì script `pull --ff-only` master local luôn.

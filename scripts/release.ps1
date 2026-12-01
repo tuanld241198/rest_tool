@@ -4,7 +4,9 @@
 .DESCRIPTION
   Quy trình (người dùng yêu cầu 2026-12-01):
     1. Kiểm tra trước (không thay đổi gì): version hợp lệ, cây làm việc sạch, có Inno Setup,
-       nhánh release_<version> chưa có (local lẫn origin), version trong Cargo.toml của master khớp.
+       nhánh release_<version> chưa có (local lẫn origin), version lớn hơn mọi nhánh release_* đã có.
+       Version KHÔNG lấy từ Cargo.toml: script đặt biến RT_VERSION lúc build (rest_tool_core::VERSION),
+       nên release không cần commit nâng version.
     2. Pull master: `git fetch origin`; nếu là người dùng chạy thì cập nhật luôn master local
        (`git pull --ff-only`). Claude không được đổi master (hook chặn) nên chỉ dùng origin/master.
     3. `git switch -c release_<version> origin/master`.
@@ -13,7 +15,7 @@
     6. -Push: đẩy nhánh release_<version> lên origin.
   Dòng cuối: `RELEASE: OK` hoặc `RELEASE: FAIL`.
 .PARAMETER Version
-  Dạng X.Y.Z, phải trùng version trong crates/app/Cargo.toml và crates/cli/Cargo.toml trên master.
+  Dạng X.Y.Z, lớn hơn bản release gần nhất. Thành tên nhánh, tên bản cài và version trong app.
 .EXAMPLE
   pwsh -NoProfile -File scripts/release.ps1 -Version 0.1.0 -Push
 #>
@@ -48,10 +50,6 @@ function Find-Iscc {
     )
     $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 }
-function Get-CargoVersion([string]$toml) {
-    if ($toml -match '(?m)^version\s*=\s*"([^"]+)"') { return $Matches[1] }
-    return $null
-}
 
 # ---- 1. Kiểm tra trước: chưa thay đổi gì ----
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { Stop-Release "Version '$Version' phải có dạng X.Y.Z (ví dụ 0.1.0)." }
@@ -76,13 +74,14 @@ Invoke-Git fetch origin --prune
 if (git rev-parse --verify -q "refs/heads/$branch") { Stop-Release "Nhánh $branch đã có ở local." }
 if (git ls-remote --heads origin $branch) { Stop-Release "Nhánh $branch đã có trên origin." }
 
-foreach ($crate in 'app', 'cli') {
-    $toml = (git show "origin/master:crates/$crate/Cargo.toml") -join "`n"
-    if ($LASTEXITCODE -ne 0) { Stop-Release "Không đọc được crates/$crate/Cargo.toml trên origin/master." }
-    $v = Get-CargoVersion $toml
-    if ($v -ne $Version) {
-        Stop-Release "crates/$crate/Cargo.toml trên master có version '$v', khác '$Version'. Nâng version qua dev → master trước, hoặc dùng -Version $v."
-    }
+# Version mới phải lớn hơn mọi bản đã release (nhánh release_* ở local lẫn origin).
+$existing = @(
+    git for-each-ref --format='%(refname:short)' 'refs/heads/release_*'
+    git ls-remote --heads origin 'release_*' | ForEach-Object { ($_ -split 'refs/heads/')[1] }
+) | Where-Object { $_ -match '^release_(\d+\.\d+\.\d+)$' } | ForEach-Object { [version]($_ -replace '^release_', '') }
+$latest = $existing | Sort-Object -Descending | Select-Object -First 1
+if ($latest -and [version]$Version -le $latest) {
+    Stop-Release "Version $Version không lớn hơn bản đã release gần nhất ($latest)."
 }
 
 # ---- 2–3. Pull master, tạo nhánh release ----
@@ -94,6 +93,9 @@ if (-not $env:CLAUDECODE) {
 Write-Output "== Tạo nhánh $branch từ origin/master =="
 Invoke-Git switch -c $branch origin/master
 $commit = (git rev-parse --short HEAD)
+
+# Version của bản build lấy từ đây (rest_tool_core::VERSION đọc lúc biên dịch), không từ Cargo.toml.
+$env:RT_VERSION = $Version
 
 # ---- 4. Verify + build ----
 if ($SkipVerify) {

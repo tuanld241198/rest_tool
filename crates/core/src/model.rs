@@ -25,7 +25,92 @@ impl Header {
     }
 }
 
+/// Kiểu xác thực của request (tab Auth).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Auth {
+    /// `Authorization: Bearer <token>` — dùng cho JWT và các access token khác.
+    Bearer { token: String },
+}
+
+/// Kiểu dữ liệu của body; quyết định cách gửi body và Content-Type tự động.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BodyKind {
+    /// Không gửi body.
+    None,
+    /// `body` gửi nguyên văn, Content-Type `text/plain`.
+    Text,
+    /// `body` gửi nguyên văn, Content-Type `application/json`.
+    Json,
+    /// `body` gửi nguyên văn, Content-Type `application/xml`.
+    Xml,
+    /// Các dòng `form` mã hoá thành `a=1&b=2`, Content-Type `application/x-www-form-urlencoded`.
+    Form,
+    /// Các dòng `form` gửi dạng `multipart/form-data` (dòng `file` đọc từ đường dẫn).
+    Multipart,
+}
+
+impl BodyKind {
+    pub const ALL: [BodyKind; 6] = [
+        BodyKind::None,
+        BodyKind::Text,
+        BodyKind::Json,
+        BodyKind::Xml,
+        BodyKind::Form,
+        BodyKind::Multipart,
+    ];
+
+    /// Body dạng chữ (sửa trong ô text), ngược với dạng bảng (form/multipart).
+    pub fn is_raw(self) -> bool {
+        matches!(self, BodyKind::Text | BodyKind::Json | BodyKind::Xml)
+    }
+}
+
+/// Một dòng của body form-urlencoded hoặc multipart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormField {
+    pub name: String,
+    /// Giá trị chữ, hoặc đường dẫn file khi `file` = true (chỉ dùng cho multipart).
+    pub value: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub file: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl FormField {
+    pub fn text(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            file: false,
+            enabled: true,
+        }
+    }
+
+    pub fn file(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            file: true,
+            ..Self::text(name, path)
+        }
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+fn is_true(b: &bool) -> bool {
+    *b
+}
+fn yes() -> bool {
+    true
+}
+
 /// Một request cần gửi. Đây cũng là định dạng lưu trong collection.
+///
+/// Các trường `auth`, `body_kind`, `form` có giá trị mặc định nên file collection cũ vẫn đọc được,
+/// và không được ghi ra file khi rỗng.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestSpec {
     #[serde(default = "default_method")]
@@ -37,20 +122,40 @@ pub struct RequestSpec {
     pub body: Option<String>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    /// `None` = tự nhận diện (xem `prepare::effective_kind`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_kind: Option<BodyKind>,
+    /// Dòng của body form-urlencoded / multipart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form: Vec<FormField>,
 }
 
 fn default_method() -> String {
     "GET".to_string()
 }
 
-impl RequestSpec {
-    pub fn get(url: impl Into<String>) -> Self {
+impl Default for RequestSpec {
+    fn default() -> Self {
         Self {
             method: default_method(),
-            url: url.into(),
+            url: String::new(),
             headers: Vec::new(),
             body: None,
             timeout_ms: None,
+            auth: None,
+            body_kind: None,
+            form: Vec::new(),
+        }
+    }
+}
+
+impl RequestSpec {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            ..Self::default()
         }
     }
 }
@@ -95,5 +200,27 @@ mod tests {
     fn request_spec_defaults_from_json() {
         let spec: RequestSpec = serde_json::from_str(r#"{"url":"http://x"}"#).unwrap();
         assert_eq!(spec, RequestSpec::get("http://x"));
+    }
+
+    #[test]
+    fn new_fields_are_omitted_when_empty_and_round_trip_when_set() {
+        let plain = serde_json::to_string(&RequestSpec::get("http://x")).unwrap();
+        assert!(!plain.contains("auth") && !plain.contains("body_kind") && !plain.contains("form"));
+
+        let spec = RequestSpec {
+            url: "http://x".into(),
+            auth: Some(Auth::Bearer { token: "t".into() }),
+            body_kind: Some(BodyKind::Multipart),
+            form: vec![FormField::text("a", "1"), FormField::file("f", "C:/a.png")],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&spec).unwrap();
+        assert!(
+            text.contains(r#""auth":{"type":"bearer","token":"t"}"#),
+            "{text}"
+        );
+        assert!(text.contains(r#""body_kind":"multipart""#), "{text}");
+        let back: RequestSpec = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, spec);
     }
 }

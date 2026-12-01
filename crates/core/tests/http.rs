@@ -27,6 +27,7 @@ async fn post_sends_body_and_headers() {
         headers: vec![Header::new("Content-Type", "application/json")],
         body: Some(r#"{"a":1}"#.into()),
         timeout_ms: None,
+        ..Default::default()
     };
     let resp = client().execute(&spec).await.unwrap();
     assert_eq!(resp.status, 200);

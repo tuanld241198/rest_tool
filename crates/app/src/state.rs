@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
-    Collection, CollectionError, Header, Item, ItemId, RequestSpec, ResponseData, parse_curl,
-    to_curl,
+    Auth, BodyKind, Collection, CollectionError, FormField, Header, Item, ItemId, RequestSpec,
+    ResponseData, parse_curl, prepare, to_curl,
 };
 
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
@@ -21,6 +21,25 @@ pub struct HeaderRow {
     pub value: String,
 }
 
+/// Kiểu xác thực chọn trong tab Auth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthMode {
+    #[default]
+    None,
+    /// Bearer token (JWT).
+    Bearer,
+}
+
+/// Một dòng của body form-urlencoded / multipart.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FormRow {
+    pub enabled: bool,
+    pub name: String,
+    pub value: String,
+    /// Multipart: giá trị là đường dẫn file.
+    pub file: bool,
+}
+
 /// Bản đang sửa của request được chọn (hoặc request nháp khi chưa chọn gì).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
@@ -30,6 +49,11 @@ pub struct Editor {
     pub headers: Vec<HeaderRow>,
     pub body: String,
     pub timeout_ms: Option<u64>,
+    pub auth: AuthMode,
+    /// Token của Bearer; giữ lại khi đổi sang "Không có" để đổi lại không mất.
+    pub token: String,
+    pub body_kind: BodyKind,
+    pub form: Vec<FormRow>,
 }
 
 impl Default for Editor {
@@ -41,12 +65,20 @@ impl Default for Editor {
             headers: Vec::new(),
             body: String::new(),
             timeout_ms: None,
+            auth: AuthMode::None,
+            token: String::new(),
+            body_kind: BodyKind::None,
+            form: Vec::new(),
         }
     }
 }
 
 impl Editor {
     pub fn from_spec(name: &str, spec: &RequestSpec) -> Self {
+        let (auth, token) = match &spec.auth {
+            Some(Auth::Bearer { token }) => (AuthMode::Bearer, token.clone()),
+            None => (AuthMode::None, String::new()),
+        };
         Self {
             name: name.to_string(),
             method: spec.method.clone(),
@@ -62,6 +94,20 @@ impl Editor {
                 .collect(),
             body: spec.body.clone().unwrap_or_default(),
             timeout_ms: spec.timeout_ms,
+            auth,
+            token,
+            // File cũ chưa có body_kind: hiện kiểu tự nhận diện được.
+            body_kind: prepare::effective_kind(spec),
+            form: spec
+                .form
+                .iter()
+                .map(|f| FormRow {
+                    enabled: f.enabled,
+                    name: f.name.clone(),
+                    value: f.value.clone(),
+                    file: f.file,
+                })
+                .collect(),
         }
     }
 
@@ -78,7 +124,69 @@ impl Editor {
                 .collect(),
             body: (!self.body.is_empty()).then(|| self.body.clone()),
             timeout_ms: self.timeout_ms,
+            auth: match self.auth {
+                AuthMode::None => None,
+                AuthMode::Bearer => Some(Auth::Bearer {
+                    token: self.token.clone(),
+                }),
+            },
+            body_kind: Some(self.body_kind),
+            form: self
+                .form
+                .iter()
+                .filter(|f| !f.name.trim().is_empty())
+                .map(|f| FormField {
+                    name: f.name.trim().to_string(),
+                    value: f.value.clone(),
+                    file: f.file,
+                    enabled: f.enabled,
+                })
+                .collect(),
         }
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|h| h.enabled && h.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// Header sẽ được thêm tự động khi gửi, để hiện (mờ) trong tab Headers.
+    /// Tính trực tiếp từ editor, không sao chép body (gọi mỗi khung hình).
+    pub fn auto_headers(&self) -> Vec<Header> {
+        let mut out = Vec::new();
+        if self.auth == AuthMode::Bearer
+            && !self.token.trim().is_empty()
+            && !self.has_header("authorization")
+        {
+            out.push(Header::new(
+                "Authorization",
+                format!("Bearer {}", self.token.trim()),
+            ));
+        }
+        if !self.has_header("content-type") {
+            let has_body = match self.body_kind {
+                BodyKind::None => false,
+                k if k.is_raw() => !self.body.is_empty(),
+                _ => true,
+            };
+            if has_body {
+                match prepare::content_type_for(self.body_kind) {
+                    Some(ct) => out.push(Header::new("Content-Type", ct)),
+                    None if self.body_kind == BodyKind::Multipart => out.push(Header::new(
+                        "Content-Type",
+                        "multipart/form-data; boundary=…",
+                    )),
+                    None => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Có header Authorization tự đặt trong khi tab Auth đang bật (header tự đặt sẽ được dùng).
+    pub fn auth_overridden_by_header(&self) -> bool {
+        self.auth != AuthMode::None && self.has_header("authorization")
     }
 
     /// Body là JSON object/array hợp lệ và chưa đẹp thì định dạng lại. Trả về true nếu đã đổi.
@@ -417,7 +525,8 @@ impl AppState {
             self.curl_warnings.clear();
             // Body JSON viết liền (ví dụ từ file cũ): định dạng để dễ đọc. Chỉ đổi khoảng trắng nên
             // không đánh dấu "chưa lưu"; bản đẹp được ghi ra file ở lần lưu kế tiếp.
-            if self.editor.format_body_json()
+            if self.editor.body_kind == BodyKind::Json
+                && self.editor.format_body_json()
                 && let Some(r) = self.collection.request_mut(id)
             {
                 r.spec.body = Some(self.editor.body.clone());
@@ -469,7 +578,9 @@ impl AppState {
             Ok(parsed) => {
                 let name = std::mem::take(&mut self.editor.name);
                 self.editor = Editor::from_spec(&name, &parsed.spec);
-                self.editor.format_body_json();
+                if self.editor.body_kind == BodyKind::Json {
+                    self.editor.format_body_json();
+                }
                 self.curl_warnings = parsed.warnings;
                 self.commit_editor();
                 self.info("Đã nhập lệnh curl");
@@ -908,6 +1019,105 @@ mod tests {
             s.collection.request(list).unwrap().spec.body.as_deref(),
             Some("{\n  \"a\": 1\n}")
         );
+    }
+
+    #[test]
+    fn curl_with_bearer_fills_auth_tab_not_headers() {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        assert!(s.import_curl("curl http://h -H 'Authorization: Bearer abc.def.ghi' -H 'X: 1'"));
+        assert_eq!(s.editor.auth, AuthMode::Bearer);
+        assert_eq!(s.editor.token, "abc.def.ghi");
+        let names: Vec<_> = s.editor.headers.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["X"],
+            "không giữ header Authorization trùng với tab Auth"
+        );
+        assert_eq!(
+            s.collection.request(list).unwrap().spec.auth,
+            Some(Auth::Bearer {
+                token: "abc.def.ghi".into()
+            })
+        );
+        // Copy as cURL vẫn gửi đúng token.
+        assert!(
+            s.copy_as_curl()
+                .contains("-H 'Authorization: Bearer abc.def.ghi'")
+        );
+    }
+
+    #[test]
+    fn editor_round_trips_auth_kind_and_form() {
+        let spec = RequestSpec {
+            method: "POST".into(),
+            url: "http://h".into(),
+            auth: Some(Auth::Bearer { token: "t".into() }),
+            body_kind: Some(BodyKind::Multipart),
+            form: vec![
+                FormField::text("a", "1"),
+                FormField {
+                    enabled: false,
+                    ..FormField::file("f", "C:/a.png")
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(Editor::from_spec("x", &spec).to_spec(), spec);
+    }
+
+    #[test]
+    fn old_files_without_body_kind_show_inferred_kind() {
+        let mut spec = RequestSpec::get("http://h");
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::None);
+        spec.body = Some(r#"{"a":1}"#.into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Json);
+        spec.body = Some("<a/>".into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Xml);
+        spec.body = Some("chữ".into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Text);
+    }
+
+    #[test]
+    fn auto_headers_follow_kind_and_yield_to_user_headers() {
+        let mut e = Editor {
+            body: "x".into(),
+            ..Default::default()
+        };
+        let ct = |e: &Editor| {
+            e.auto_headers()
+                .into_iter()
+                .find(|h| h.name == "Content-Type")
+                .map(|h| h.value)
+        };
+        assert_eq!(ct(&e), None, "kiểu Không có thì không có Content-Type");
+        e.body_kind = BodyKind::Json;
+        assert_eq!(ct(&e).as_deref(), Some("application/json"));
+        e.body_kind = BodyKind::Xml;
+        assert_eq!(ct(&e).as_deref(), Some("application/xml"));
+        e.body_kind = BodyKind::Text;
+        assert_eq!(ct(&e).as_deref(), Some("text/plain; charset=utf-8"));
+        e.body_kind = BodyKind::Form;
+        assert_eq!(ct(&e).as_deref(), Some("application/x-www-form-urlencoded"));
+        e.body_kind = BodyKind::Multipart;
+        assert!(ct(&e).unwrap().starts_with("multipart/form-data"));
+        e.headers.push(HeaderRow {
+            enabled: true,
+            name: "content-type".into(),
+            value: "application/vnd.x".into(),
+        });
+        assert_eq!(ct(&e), None, "header tự đặt thắng");
+
+        e.auth = AuthMode::Bearer;
+        e.token = "t".into();
+        assert!(!e.auth_overridden_by_header());
+        e.headers.push(HeaderRow {
+            enabled: true,
+            name: "Authorization".into(),
+            value: "Basic x".into(),
+        });
+        assert!(e.auth_overridden_by_header());
+        assert!(e.auto_headers().is_empty());
     }
 
     #[test]

@@ -14,6 +14,9 @@ pub enum Error {
     #[error("không kết nối được: {0}")]
     Connect(String),
 
+    #[error("không đọc được file multipart {path}: {reason}")]
+    File { path: String, reason: String },
+
     #[error("lỗi HTTP: {0}")]
     Http(#[from] reqwest::Error),
 }

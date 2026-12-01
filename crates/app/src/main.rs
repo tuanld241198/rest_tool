@@ -62,8 +62,8 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, state.dark_mode);
-            if std::env::var("RT_GUI_TAB").as_deref() == Ok("body") {
-                ui::show_body_tab(&cc.egui_ctx);
+            if let Ok(tab) = std::env::var("RT_GUI_TAB") {
+                ui::show_tab(&cc.egui_ctx, &tab);
             }
             Ok(Box::new(ui::App::new(state)))
         }),

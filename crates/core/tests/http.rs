@@ -59,12 +59,18 @@ async fn custom_headers_reach_server() {
     let resp = client().execute(&spec).await.unwrap();
     let got: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
     assert_eq!(got["x-test"], "abc");
-    assert!(
-        got["user-agent"]
-            .as_str()
-            .unwrap()
-            .starts_with("rest_tool/")
-    );
+    let ua = format!("rest_tool/{}", rest_tool_core::VERSION);
+    assert_eq!(got["user-agent"], ua.as_str());
+}
+
+/// Không đặt `RT_VERSION` lúc build (cargo test thường): version là version trong Cargo.toml.
+/// `scripts/release.ps1` đặt `RT_VERSION` để bản release mang đúng version của nhánh release.
+#[test]
+fn version_defaults_to_cargo_version() {
+    match option_env!("RT_VERSION") {
+        Some(v) => assert_eq!(rest_tool_core::VERSION, v),
+        None => assert_eq!(rest_tool_core::VERSION, env!("CARGO_PKG_VERSION")),
+    }
 }
 
 #[tokio::test]

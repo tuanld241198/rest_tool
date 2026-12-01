@@ -19,3 +19,11 @@ pub use error::Error;
 pub use http::HttpClient;
 pub use model::{Auth, BodyKind, FormField, Header, RequestSpec, ResponseData};
 pub use proxy::{ProxyMode, ProxySettings};
+
+/// Version của bản build. `scripts/release.ps1` đặt biến `RT_VERSION` lúc build bản release
+/// (version lấy theo nhánh `release_<version>`, không commit vào Cargo.toml); build thường thì
+/// dùng version trong Cargo.toml.
+pub const VERSION: &str = match option_env!("RT_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};

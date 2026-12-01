@@ -3,8 +3,8 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-01
-- Gốc: dev @ 0f05c95
+- Cập nhật: 2026-12-02
+- Gốc: dev @ 78e5a85
 
 ## Mục tiêu
 
@@ -22,5 +22,8 @@
 
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261201-toi-uu-ram: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-toi-uu-ram?expand=1
+Tạo PR 2 nhánh vào dev, rồi dev → master:
+- claude/20261201-version-khi-release: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-version-khi-release?expand=1
+- claude/20261202-bo-test-thua: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261202-bo-test-thua?expand=1
+Sau đó: scripts/release.ps1 -Version 0.2.0 -Push
 

@@ -493,7 +493,8 @@ impl Builder {
 
     fn finish(mut self) -> Result<ParsedCurl, CurlError> {
         let mut url = self.url.take().ok_or(CurlError::MissingUrl)?;
-        if !url.contains("://") {
+        // URL bắt đầu bằng biến (`{{base_url}}/x`) đã có scheme trong giá trị biến.
+        if !url.contains("://") && !url.starts_with("{{") {
             url = format!("http://{url}");
         }
 

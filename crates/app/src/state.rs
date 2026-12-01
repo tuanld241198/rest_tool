@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
-    Auth, BodyKind, Collection, CollectionError, FormField, Header, Item, ItemId, RequestSpec,
-    ResponseData, parse_curl, prepare, to_curl,
+    Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
+    RequestSpec, ResponseData, parse_curl, prepare, to_curl,
 };
 
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
@@ -396,6 +396,81 @@ pub enum Dialog {
         id: ItemId,
         label: String,
     },
+    /// Sửa môi trường trên bản nháp; bấm OK mới ghi vào collection.
+    Environments(EnvDraft),
+}
+
+/// Bản nháp của hộp thoại "Môi trường".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvDraft {
+    pub envs: Vec<Environment>,
+    /// Môi trường đang xem trong hộp thoại.
+    pub current: usize,
+    /// Môi trường đang dùng (theo vị trí, để đổi tên không mất lựa chọn).
+    pub active: Option<usize>,
+    /// Ô nhập tên môi trường mới.
+    pub new_name: String,
+}
+
+impl EnvDraft {
+    pub fn of(c: &Collection) -> Self {
+        let active = c
+            .active_env
+            .as_deref()
+            .and_then(|n| c.environments.iter().position(|e| e.name == n));
+        Self {
+            envs: c.environments.clone(),
+            current: active.unwrap_or(0),
+            active,
+            new_name: String::new(),
+        }
+    }
+
+    pub fn add(&mut self) {
+        let name = self.new_name.trim();
+        if name.is_empty() || self.envs.iter().any(|e| e.name == name) {
+            return;
+        }
+        self.envs.push(Environment::new(name));
+        self.current = self.envs.len() - 1;
+        self.new_name.clear();
+    }
+
+    pub fn remove_current(&mut self) {
+        if self.current >= self.envs.len() {
+            return;
+        }
+        let i = self.current;
+        self.envs.remove(i);
+        self.active = match self.active {
+            Some(a) if a == i => None,
+            Some(a) if a > i => Some(a - 1),
+            other => other,
+        };
+        self.current = i.min(self.envs.len().saturating_sub(1));
+    }
+
+    /// Kiểm tra và chuẩn hoá: tên trim, không trống, không trùng; bỏ biến không tên.
+    pub fn validate(&mut self) -> Result<(), String> {
+        for (i, e) in self.envs.iter_mut().enumerate() {
+            e.name = e.name.trim().to_string();
+            if e.name.is_empty() {
+                self.current = i;
+                return Err("Tên môi trường trống".into());
+            }
+            e.variables.retain(|v| !v.name.trim().is_empty());
+            for v in &mut e.variables {
+                v.name = v.name.trim().to_string();
+            }
+        }
+        for (i, e) in self.envs.iter().enumerate() {
+            if self.envs[..i].iter().any(|o| o.name == e.name) {
+                self.current = i;
+                return Err(format!("Môi trường \"{}\" bị trùng tên", e.name));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct AppState {
@@ -568,8 +643,9 @@ impl AppState {
 
     // --- curl -------------------------------------------------------------------------
 
+    /// Lệnh curl của request đang sửa, đã thay biến của môi trường đang dùng.
     pub fn copy_as_curl(&self) -> String {
-        to_curl(&self.editor.to_spec())
+        to_curl(&self.collection.resolve(self.editor.to_spec()).0)
     }
 
     /// Đọc lệnh curl và điền vào editor (giữ tên request). Trả về false nếu không phải curl.
@@ -615,6 +691,15 @@ impl AppState {
             self.error("Chưa nhập URL");
             return;
         }
+        // Thiếu biến vẫn gửi (giống Postman), nhưng báo để người dùng biết.
+        let (spec, missing) = self.collection.resolve(spec);
+        if !missing.is_empty() {
+            let env = self.collection.active_env.as_deref().unwrap_or("chưa chọn");
+            self.error(format!(
+                "Thiếu biến: {} (môi trường: {env})",
+                missing.join(", ")
+            ));
+        }
         let job = self.next_job;
         self.next_job += 1;
         self.in_flight = Some(job);
@@ -633,6 +718,41 @@ impl AppState {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
         };
+    }
+
+    // --- Môi trường -------------------------------------------------------------------
+
+    /// Chọn môi trường đang dùng (None = không dùng).
+    pub fn use_environment(&mut self, name: Option<&str>) {
+        if self.collection.active_env.as_deref() == name {
+            return;
+        }
+        if report(&mut self.status, self.collection.set_active_env(name)).is_some() {
+            self.dirty = true;
+            self.info(match name {
+                Some(n) => format!("Đang dùng môi trường {n}"),
+                None => "Không dùng môi trường".into(),
+            });
+        }
+    }
+
+    /// Ghi bản nháp của hộp thoại Môi trường vào collection. Lỗi thì trả lại bản nháp.
+    pub fn apply_environments(&mut self, mut draft: EnvDraft) -> Result<(), EnvDraft> {
+        if let Err(e) = draft.validate() {
+            self.error(e);
+            return Err(draft);
+        }
+        let active = draft
+            .active
+            .and_then(|i| draft.envs.get(i))
+            .map(|e| e.name.clone());
+        if self.collection.environments != draft.envs || self.collection.active_env != active {
+            self.collection.environments = draft.envs;
+            self.collection.active_env = active;
+            self.dirty = true;
+            self.info("Đã cập nhật môi trường");
+        }
+        Ok(())
     }
 
     // --- Cây collection --------------------------------------------------------------
@@ -752,6 +872,8 @@ fn is_descendant(col: &Collection, ancestor: ItemId, node: ItemId) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rest_tool_core::Variable;
+
     use super::*;
 
     fn state() -> (AppState, ItemId, ItemId, ItemId) {
@@ -854,6 +976,95 @@ mod tests {
         assert!(AppState::looks_like_curl("CURL.EXE http://x"));
         assert!(!AppState::looks_like_curl("http://curl.se"));
         assert!(!AppState::looks_like_curl("curling"));
+    }
+
+    /// Collection mẫu có môi trường Dev (base_url, token) và request dùng biến.
+    fn state_with_env() -> (AppState, ItemId) {
+        let (mut s, _, _, ping) = state();
+        let c = &mut s.collection;
+        c.add_environment("Dev").unwrap();
+        let dev = c.environment_mut("Dev").unwrap();
+        dev.set("base_url", "http://dev:1");
+        dev.set("token", "t1");
+        c.set_active_env(Some("Dev")).unwrap();
+        let spec = c.request_mut(ping).unwrap();
+        spec.spec.url = "{{base_url}}/ping".into();
+        spec.spec.auth = Some(Auth::Bearer {
+            token: "{{token}}".into(),
+        });
+        s.select(ping);
+        (s, ping)
+    }
+
+    #[test]
+    fn send_and_copy_curl_use_active_environment_without_changing_saved_request() {
+        let (mut s, ping) = state_with_env();
+        assert!(s.copy_as_curl().contains("'http://dev:1/ping'"));
+        assert!(s.copy_as_curl().contains("Bearer t1"));
+        s.send();
+        let (_, spec) = s.outbox.remove(0);
+        assert_eq!(spec.url, "http://dev:1/ping");
+        assert_eq!(s.status, None, "đủ biến thì không báo gì");
+        assert_eq!(
+            s.collection.request(ping).unwrap().spec.url,
+            "{{base_url}}/ping",
+            "request đã lưu giữ nguyên biến"
+        );
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn missing_variables_are_reported_but_request_is_still_sent() {
+        let (mut s, _) = state_with_env();
+        s.use_environment(None);
+        assert!(s.dirty, "đổi môi trường đang dùng được lưu vào file");
+        s.send();
+        assert_eq!(s.outbox.len(), 1);
+        let st = s.status.clone().unwrap();
+        assert!(st.is_error);
+        assert_eq!(
+            st.text,
+            "Thiếu biến: base_url, token (môi trường: chưa chọn)"
+        );
+    }
+
+    #[test]
+    fn environments_dialog_draft_applies_only_on_ok_and_keeps_active_on_rename() {
+        let (mut s, _) = state_with_env();
+        let mut d = EnvDraft::of(&s.collection);
+        assert_eq!((d.current, d.active), (0, Some(0)));
+        d.envs[0].name = "  Phát triển ".into();
+        d.envs[0]
+            .variables
+            .push(Variable::new("  ", "bỏ vì không tên"));
+        d.new_name = "Prod".into();
+        d.add();
+        d.add(); // tên trống sau khi thêm: không làm gì
+        assert_eq!(d.envs.len(), 2);
+        assert_eq!(d.current, 1);
+        assert!(!s.dirty, "chưa bấm OK thì collection chưa đổi");
+
+        s.apply_environments(d).unwrap();
+        assert!(s.dirty);
+        assert_eq!(s.collection.active_env.as_deref(), Some("Phát triển"));
+        assert_eq!(s.collection.environments[0].variables.len(), 2);
+        assert!(s.copy_as_curl().contains("http://dev:1/ping"));
+
+        // Tên trùng: báo lỗi, giữ hộp thoại (trả lại bản nháp), collection không đổi.
+        let mut d = EnvDraft::of(&s.collection);
+        d.envs[1].name = "Phát triển".into();
+        let back = s.apply_environments(d).unwrap_err();
+        assert_eq!(back.current, 1);
+        assert!(s.status.as_ref().unwrap().text.contains("trùng"));
+        assert_eq!(s.collection.environments[1].name, "Prod");
+
+        // Xoá môi trường đang dùng: bỏ chọn.
+        let mut d = EnvDraft::of(&s.collection);
+        d.remove_current();
+        assert_eq!((d.active, d.current), (None, 0));
+        s.apply_environments(d).unwrap();
+        assert_eq!(s.collection.active_env, None);
+        assert_eq!(s.collection.environments.len(), 1);
     }
 
     #[test]

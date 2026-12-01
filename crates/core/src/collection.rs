@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::env::{self, Environment, Missing, Variable};
 use crate::model::RequestSpec;
 
 /// Phiên bản định dạng file hiện tại.
@@ -34,12 +35,24 @@ pub enum CollectionError {
     Parse(String),
     #[error("lỗi đọc/ghi file: {0}")]
     Io(String),
+    #[error("môi trường '{0}' đã có")]
+    EnvExists(String),
+    #[error("không có môi trường '{0}'")]
+    EnvNotFound(String),
+    #[error("tên môi trường trống")]
+    EnvNameEmpty,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub version: u32,
     pub name: String,
+    /// Các môi trường (task 007). Không ghi ra file khi rỗng nên file cũ không đổi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<Environment>,
+    /// Tên môi trường đang dùng khi gửi request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_env: Option<String>,
     #[serde(default)]
     pub items: Vec<Item>,
 }
@@ -102,8 +115,75 @@ impl Collection {
         Self {
             version: FORMAT_VERSION,
             name: name.into(),
+            environments: Vec::new(),
+            active_env: None,
             items: Vec::new(),
         }
+    }
+
+    // --- Môi trường ------------------------------------------------------------
+
+    pub fn environment(&self, name: &str) -> Option<&Environment> {
+        self.environments.iter().find(|e| e.name == name)
+    }
+
+    pub fn environment_mut(&mut self, name: &str) -> Result<&mut Environment, CollectionError> {
+        self.environments
+            .iter_mut()
+            .find(|e| e.name == name)
+            .ok_or_else(|| CollectionError::EnvNotFound(name.to_string()))
+    }
+
+    /// Môi trường đang dùng (None nếu chưa chọn hoặc tên không còn tồn tại).
+    pub fn active_environment(&self) -> Option<&Environment> {
+        self.environment(self.active_env.as_deref()?)
+    }
+
+    /// Biến của môi trường đang dùng (rỗng nếu chưa chọn).
+    pub fn variables(&self) -> &[Variable] {
+        self.active_environment()
+            .map_or(&[], |e| e.variables.as_slice())
+    }
+
+    pub fn add_environment(&mut self, name: &str) -> Result<(), CollectionError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(CollectionError::EnvNameEmpty);
+        }
+        if self.environment(name).is_some() {
+            return Err(CollectionError::EnvExists(name.to_string()));
+        }
+        self.environments.push(Environment::new(name));
+        Ok(())
+    }
+
+    /// Xoá môi trường; nếu đang dùng thì bỏ chọn.
+    pub fn remove_environment(&mut self, name: &str) -> Result<Environment, CollectionError> {
+        let i = self
+            .environments
+            .iter()
+            .position(|e| e.name == name)
+            .ok_or_else(|| CollectionError::EnvNotFound(name.to_string()))?;
+        if self.active_env.as_deref() == Some(name) {
+            self.active_env = None;
+        }
+        Ok(self.environments.remove(i))
+    }
+
+    /// Chọn môi trường đang dùng; `None` = không dùng môi trường nào.
+    pub fn set_active_env(&mut self, name: Option<&str>) -> Result<(), CollectionError> {
+        if let Some(n) = name
+            && self.environment(n).is_none()
+        {
+            return Err(CollectionError::EnvNotFound(n.to_string()));
+        }
+        self.active_env = name.map(str::to_string);
+        Ok(())
+    }
+
+    /// Thay `{{biến}}` trong request bằng biến của môi trường đang dùng.
+    pub fn resolve(&self, spec: RequestSpec) -> (RequestSpec, Missing) {
+        env::resolve(spec, self.variables())
     }
 
     // --- Tra cứu ---------------------------------------------------------------
@@ -304,10 +384,18 @@ impl Collection {
                 dup = Some(i.id());
             }
         });
-        match dup {
-            Some(id) => Err(CollectionError::DuplicateId(id)),
-            None => Ok(col),
+        if let Some(id) = dup {
+            return Err(CollectionError::DuplicateId(id));
         }
+        for (i, e) in col.environments.iter().enumerate() {
+            if col.environments[..i].iter().any(|o| o.name == e.name) {
+                return Err(CollectionError::Parse(format!(
+                    "môi trường '{}' bị trùng tên",
+                    e.name
+                )));
+            }
+        }
+        Ok(col)
     }
 
     pub fn to_json(&self) -> String {

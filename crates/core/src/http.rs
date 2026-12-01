@@ -49,7 +49,7 @@ impl HttpClient {
     /// Client theo cấu hình proxy. Đổi proxy thì tạo client mới (reqwest cố định proxy lúc build).
     pub fn with_proxy(proxy: &ProxySettings) -> Result<Self, Error> {
         let mut builder =
-            reqwest::Client::builder().user_agent(concat!("rest_tool/", env!("CARGO_PKG_VERSION")));
+            reqwest::Client::builder().user_agent(format!("rest_tool/{}", crate::VERSION));
         builder = match proxy.mode {
             // Mặc định của reqwest: đọc biến môi trường (+ cấu hình hệ thống nếu bật feature).
             ProxyMode::Auto => builder,

@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261201-to-mau-bien: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-to-mau-bien?expand=1
+Tạo PR cho nhánh claude/20261201-cai-dat-proxy: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-cai-dat-proxy?expand=1

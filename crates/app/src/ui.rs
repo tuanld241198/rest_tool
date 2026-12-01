@@ -7,7 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
-use rest_tool_core::{BodyKind, Item, ItemId, Variable};
+use rest_tool_core::{BodyKind, Item, ItemId, ProxyMode, ProxySettings, Variable};
 
 use crate::vars::VarHit;
 
@@ -26,6 +26,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 pub struct App {
     pub state: AppState,
     worker: Option<Worker>,
+    /// Proxy worker đang dùng (để chỉ gửi khi đổi).
+    worker_proxy: ProxySettings,
     autoquit: Option<Instant>,
     /// Hộp thoại chọn file đang mở (trên luồng riêng) và nơi nhận kết quả.
     pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
@@ -39,6 +41,7 @@ impl App {
             .and_then(|v| v.parse::<u64>().ok())
             .map(|ms| Instant::now() + Duration::from_millis(ms));
         Self {
+            worker_proxy: state.settings.proxy.clone(),
             state,
             worker: None,
             autoquit,
@@ -66,10 +69,16 @@ impl App {
         if self.state.outbox.is_empty() {
             return;
         }
+        let proxy = &self.state.settings.proxy;
         let worker = self.worker.get_or_insert_with(|| {
             let ctx = ctx.clone();
-            Worker::spawn(move || ctx.request_repaint())
+            Worker::spawn(proxy.clone(), move || ctx.request_repaint())
         });
+        // Proxy đổi sau khi worker đã chạy: báo trước khi gửi request kế tiếp.
+        if *proxy != self.worker_proxy {
+            worker.set_proxy(proxy.clone());
+        }
+        self.worker_proxy = proxy.clone();
         for (id, spec) in self.state.outbox.drain(..) {
             worker.submit(id, spec);
         }
@@ -197,6 +206,43 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
     }
 }
 
+/// Id của nút bánh răng (Cài đặt) trên thanh trên cùng.
+pub const SETTINGS_BUTTON_ID: &str = "settings_gear";
+
+/// Nút bánh răng tự vẽ bằng vài hình cơ bản: font mặc định của egui không có glyph ⚙,
+/// và nhúng thêm font biểu tượng chỉ vì một nút thì tốn RAM/binary hơn.
+fn gear_button(ui: &mut Ui) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, Id::unique(SETTINGS_BUTTON_ID), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, p.row_hover);
+    }
+    let color = if resp.hovered() { p.accent } else { p.text };
+    let c = rect.center();
+    // Răng là hình thang đặc (không dùng line_segment: vạch kẻ dành cho đường ngăn panel).
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let (d, n) = (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()));
+        let pts = vec![
+            c + d * 4.5 - n * 1.5,
+            c + d * 8.0 - n * 1.2,
+            c + d * 8.0 + n * 1.2,
+            c + d * 4.5 + n * 1.5,
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    }
+    painter.circle_filled(c, 5.8, color);
+    let hole = if resp.hovered() {
+        p.row_hover
+    } else {
+        p.bar_bg
+    };
+    painter.circle_filled(c, 2.4, hole);
+    resp
+}
+
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
@@ -221,6 +267,9 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
 
         // Nút đặt bên phải: tên dài không đẩy được nút ra khỏi cửa sổ.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if gear_button(ui).on_hover_text("Cài đặt (proxy…)").clicked() {
+                s.dialog = Some(Dialog::Settings(s.settings.clone()));
+            }
             let theme_label = if s.dark_mode {
                 "Giao diện sáng"
             } else {
@@ -1446,6 +1495,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
         Dialog::OpenCollection { .. } => "Mở collection",
         Dialog::ConfirmDelete { .. } => "Xoá",
         Dialog::Environments(_) => "Môi trường",
+        Dialog::Settings(_) => "Cài đặt",
     };
 
     let mut keep = true;
@@ -1498,6 +1548,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.label(format!("Xoá \"{label}\"? Xoá thư mục sẽ xoá cả bên trong."));
                 }
                 Dialog::Environments(d) => environments_dialog(ui, d),
+                Dialog::Settings(d) => settings_dialog(ui, d),
             }
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -1517,6 +1568,61 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     }
     // Bấm OK: thực hiện; hộp thoại còn mở (Some) nếu dữ liệu chưa hợp lệ.
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
+}
+
+/// Nội dung hộp thoại Cài đặt. Hiện chỉ có mục Proxy.
+fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
+    let p = Palette::of(ui);
+    ui.label(RichText::new("Proxy").strong());
+    let proxy = &mut d.proxy;
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut proxy.mode, ProxyMode::Off, "Tắt");
+        ui.radio_value(&mut proxy.mode, ProxyMode::Custom, "Tuỳ chỉnh");
+        ui.radio_value(&mut proxy.mode, ProxyMode::Auto, "Tự phát hiện");
+    });
+    match proxy.mode {
+        ProxyMode::Off => {
+            ui.label(RichText::new("Kết nối trực tiếp, bỏ qua mọi proxy.").color(p.weak));
+        }
+        ProxyMode::Auto => {
+            ui.label(
+                RichText::new(
+                    "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
+                )
+                .color(p.weak),
+            );
+        }
+        ProxyMode::Custom => {
+            egui::Grid::new("proxy_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Địa chỉ");
+                    ui.add(
+                        TextEdit::singleline(&mut proxy.url)
+                            .hint_text("http://127.0.0.1:8080")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Bỏ qua");
+                    ui.add(
+                        TextEdit::singleline(&mut proxy.bypass)
+                            .hint_text("localhost, 127.0.0.1, .noi-bo.vn")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                });
+            ui.label(
+                RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+            );
+            if !proxy.url.trim().is_empty()
+                && let Err(e) = proxy.validate()
+            {
+                ui.label(RichText::new(e).color(p.error));
+            }
+        }
+    }
+    ui.add_space(6.0);
 }
 
 fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
@@ -1551,6 +1657,15 @@ fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
                 return Some(Dialog::Environments(d));
             }
         }
+        Dialog::Settings(d) => match s.apply_settings(d) {
+            Err(d) => return Some(Dialog::Settings(d)),
+            Ok(true) => {
+                if let Err(e) = config::save_settings(&s.settings) {
+                    s.error(format!("Đã áp dụng nhưng không lưu được cài đặt: {e}"));
+                }
+            }
+            Ok(false) => {}
+        },
         // Tên/đường dẫn trống: giữ hộp thoại mở.
         other => return Some(other),
     }
@@ -1654,6 +1769,7 @@ mod tests {
                 label: "z".into(),
             },
             Dialog::Environments(EnvDraft::default()),
+            Dialog::Settings(Default::default()),
             Dialog::Environments(EnvDraft {
                 envs: vec![rest_tool_core::Environment {
                     name: "Dev".into(),
@@ -2091,6 +2207,52 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace() && !ctx.fonts_mut(|f| f.has_glyph(&font, *c)))
             .collect()
+    }
+
+    #[test]
+    fn clicking_settings_icon_opens_dialog_with_current_settings() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.settings.proxy = ProxySettings::custom("http://p:8080");
+        frame(&ctx, &mut s, vec![]);
+        // Nút bánh răng nằm trên thanh trên cùng, góc phải; bấm vào giữa nút.
+        let rect = ctx
+            .read_response(Id::unique(SETTINGS_BUTTON_ID))
+            .expect("không thấy nút cài đặt")
+            .rect;
+        assert!(rect.min.y < 40.0 && rect.max.x > 1100.0, "{rect:?}");
+        let pos = rect.center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, &mut s, vec![press(true), press(false)]);
+        assert_eq!(s.dialog, Some(Dialog::Settings(s.settings.clone())));
+
+        // Mỗi chế độ vẽ được, hộp thoại còn mở khi chưa bấm OK.
+        for mode in [ProxyMode::Off, ProxyMode::Custom, ProxyMode::Auto] {
+            let mut d = s.settings.clone();
+            d.proxy.mode = mode;
+            s.dialog = Some(Dialog::Settings(d.clone()));
+            frame(&ctx, &mut s, vec![]);
+            assert_eq!(s.dialog, Some(Dialog::Settings(d)));
+        }
+    }
+
+    #[test]
+    fn confirm_invalid_custom_proxy_keeps_dialog_open() {
+        let mut s = sample();
+        let before = s.settings.clone();
+        let d = crate::state::Settings {
+            proxy: ProxySettings::custom(""),
+        };
+        let kept = confirm(&mut s, Dialog::Settings(d.clone()));
+        assert_eq!(kept, Some(Dialog::Settings(d)));
+        assert_eq!(s.settings, before, "không áp dụng cấu hình sai");
+        assert!(s.status.as_ref().is_some_and(|st| st.is_error));
     }
 
     /// Mỗi font ứng viên có trên máy phải đủ chữ tiếng Việt, nếu không thì danh sách sai.

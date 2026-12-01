@@ -17,6 +17,9 @@ pub enum Error {
     #[error("không đọc được file multipart {path}: {reason}")]
     File { path: String, reason: String },
 
+    #[error("cấu hình proxy không hợp lệ: {0}")]
+    Proxy(String),
+
     #[error("lỗi HTTP: {0}")]
     Http(#[from] reqwest::Error),
 }

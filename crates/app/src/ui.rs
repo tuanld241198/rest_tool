@@ -18,6 +18,7 @@ use crate::state::{
     PickTarget, ResponseState, Search,
 };
 use crate::theme::{self, Palette};
+use crate::trim::{self, Trimmer};
 use crate::worker::Worker;
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
 use std::path::PathBuf;
@@ -31,6 +32,8 @@ pub struct App {
     autoquit: Option<Instant>,
     /// Hộp thoại chọn file đang mở (trên luồng riêng) và nơi nhận kết quả.
     pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
+    /// Trả RAM driver đồ hoạ cho hệ điều hành lúc khởi động và khi app xuống nền.
+    trimmer: Trimmer,
 }
 
 impl App {
@@ -46,6 +49,7 @@ impl App {
             worker: None,
             autoquit,
             pick: None,
+            trimmer: Trimmer::new(Instant::now()),
         }
     }
 
@@ -103,6 +107,14 @@ impl eframe::App for App {
                 self.pick = None;
                 self.state.apply_pick(target, path);
             }
+        }
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused, i.viewport().minimized));
+        let (trim, wake) = self.trimmer.poll(Instant::now(), focused, minimized);
+        if trim {
+            trim::trim_working_set();
+        }
+        if let Some(after) = wake {
+            ctx.request_repaint_after(after);
         }
         if let Some(deadline) = self.autoquit {
             let now = Instant::now();

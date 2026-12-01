@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
+use rest_tool_core::env::{self, Variable};
 use rest_tool_core::{Collection, HttpClient, Item, RequestSpec, parse_curl, to_curl};
 use serde_json::{Value, json};
 
@@ -49,8 +50,111 @@ pub enum ColCmd {
     },
     /// In request và lệnh curl tương ứng
     Show { file: String, path: String },
-    /// Gửi request trong collection
-    Run { file: String, path: String },
+    /// Gửi request trong collection. `{{biến}}` lấy từ môi trường đang dùng (hoặc `--env`);
+    /// thiếu biến thì báo lỗi, không gửi.
+    Run {
+        file: String,
+        path: String,
+        /// Dùng môi trường này thay cho môi trường đang chọn trong file
+        #[arg(long)]
+        env: Option<String>,
+        /// Đặt/ghi đè biến cho lần chạy này: `tên=giá trị`, lặp lại được
+        #[arg(long = "var")]
+        vars: Vec<String>,
+    },
+    /// Cấu hình môi trường và biến (`{{tên}}`)
+    Env {
+        #[command(subcommand)]
+        cmd: EnvCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum EnvCmd {
+    /// In các môi trường, biến và môi trường đang dùng
+    Ls { file: String },
+    /// Tạo môi trường mới
+    Add { file: String, name: String },
+    /// Xoá môi trường
+    Rm { file: String, name: String },
+    /// Đặt giá trị biến trong môi trường (chưa có thì thêm)
+    Set {
+        file: String,
+        env: String,
+        name: String,
+        value: String,
+    },
+    /// Xoá biến khỏi môi trường
+    Unset {
+        file: String,
+        env: String,
+        name: String,
+    },
+    /// Chọn môi trường đang dùng; bỏ trống tên để không dùng môi trường nào
+    Use { file: String, name: Option<String> },
+}
+
+fn parse_var(raw: &str) -> Result<Variable> {
+    let (name, value) = raw
+        .split_once('=')
+        .with_context(|| format!("--var cần dạng tên=giá trị: {raw}"))?;
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("--var thiếu tên biến: {raw}");
+    }
+    Ok(Variable::new(name, value))
+}
+
+fn run_env(cmd: EnvCmd) -> Result<Value> {
+    Ok(match cmd {
+        EnvCmd::Ls { file } => {
+            let col = load(&file)?;
+            json!({ "active": col.active_env, "environments": col.environments })
+        }
+        EnvCmd::Add { file, name } => {
+            let mut col = load(&file)?;
+            col.add_environment(&name)?;
+            save(&col, &file)?;
+            json!({ "added": name.trim() })
+        }
+        EnvCmd::Rm { file, name } => {
+            let mut col = load(&file)?;
+            col.remove_environment(&name)?;
+            save(&col, &file)?;
+            json!({ "removed": name, "active": col.active_env })
+        }
+        EnvCmd::Set {
+            file,
+            env,
+            name,
+            value,
+        } => {
+            let name = name.trim();
+            if name.is_empty() {
+                bail!("tên biến trống");
+            }
+            let mut col = load(&file)?;
+            let e = col.environment_mut(&env)?;
+            e.set(name, value);
+            let out = json!({ "env": e.name, "variables": e.variables });
+            save(&col, &file)?;
+            out
+        }
+        EnvCmd::Unset { file, env, name } => {
+            let mut col = load(&file)?;
+            if !col.environment_mut(&env)?.unset(&name) {
+                bail!("môi trường '{env}' không có biến '{name}'");
+            }
+            save(&col, &file)?;
+            json!({ "env": env, "removed": name })
+        }
+        EnvCmd::Use { file, name } => {
+            let mut col = load(&file)?;
+            col.set_active_env(name.as_deref())?;
+            save(&col, &file)?;
+            json!({ "active": col.active_env })
+        }
+    })
 }
 
 fn split_path(p: &str) -> Vec<&str> {
@@ -185,15 +289,46 @@ pub async fn run(cmd: ColCmd) -> Result<()> {
                 .with_context(|| format!("'{path}' là thư mục, không phải request"))?;
             json!({ "id": r.id, "name": r.name, "request": r.spec, "curl": to_curl(&r.spec) })
         }
-        ColCmd::Run { file, path } => {
+        ColCmd::Run {
+            file,
+            path,
+            env: env_name,
+            vars,
+        } => {
             let col = load(&file)?;
             let id = resolve(&col, &path)?;
             let r = col
                 .request(id)
                 .with_context(|| format!("'{path}' là thư mục, không phải request"))?;
-            let resp = HttpClient::new()?.execute(&r.spec).await?;
+            let base = match &env_name {
+                Some(n) => {
+                    &col.environment(n)
+                        .with_context(|| format!("không có môi trường '{n}'"))?
+                        .variables
+                }
+                None => col.variables(),
+            };
+            // Biến --var đứng trước nên thắng biến cùng tên của môi trường.
+            let mut all = vars
+                .iter()
+                .map(|v| parse_var(v))
+                .collect::<Result<Vec<_>>>()?;
+            all.extend(base.iter().cloned());
+            let (spec, missing) = env::resolve(r.spec.clone(), &all);
+            if !missing.is_empty() {
+                bail!(
+                    "thiếu biến: {} (môi trường: {})",
+                    missing.join(", "),
+                    env_name
+                        .as_deref()
+                        .or(col.active_env.as_deref())
+                        .unwrap_or("không có")
+                );
+            }
+            let resp = HttpClient::new()?.execute(&spec).await?;
             serde_json::to_value(resp)?
         }
+        ColCmd::Env { cmd } => run_env(cmd)?,
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())

@@ -3,32 +3,35 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-01 10:30
+- Cập nhật: YYYY-MM-DD HH:MM
+- Gốc: main @ <commit>
 
 ## Mục tiêu
 
+(1–2 câu: xong thì cái gì đúng.)
+
 ## Kế hoạch
+
+- [ ] 1. … — điều kiện xong: …
+- [ ] 2. …
 
 ## Bước tiếp theo
 
-Chờ người dùng tạo PR cho nhánh claude/20261201-auth-body-type:
-https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-auth-body-type?expand=1
+(MỘT hành động cụ thể: lệnh cần chạy hoặc file:dòng cần sửa. Đủ để làm tiếp mà không đọc gì thêm.)
 
 ## Phân tích CodeGraph
 
-(không có task đang làm)
+(sync/bỏ qua + số file/dòng; lệnh đã chạy; symbol bị ảnh hưởng; test bị ảnh hưởng; quyết định rút ra.
+Hoặc: "không đụng code Rust".)
 
 ## Quyết định đã chốt
 
-- Mỗi yêu cầu: pull dev → nhánh claude/<ngày>-<tên> → hiện tên nhánh → CodeGraph → làm → needs-verify
-  quyết định test → push nhánh, gửi link. Claude không tạo PR, không merge.
-- Request: auth/body_kind/form nằm trong RequestSpec (serde default); mọi logic gửi đi qua core::prepare.
-- Header người dùng tự đặt luôn thắng header tự động.
+(Những gì không cần xem lại hay hỏi lại khi tiếp tục.)
+
+## File đã đụng
 
 ## Verify gần nhất
 
-claude/20261201-auth-body-type: full PASS 109 test.
-
 ## Chờ người dùng
 
-Tạo PR nhánh auth-body-type; dọn các nhánh claude/* đã merge và nhánh main cũ (chưa trả lời).
+Tạo PR cho nhánh claude/20261201-bien-moi-truong: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-bien-moi-truong?expand=1

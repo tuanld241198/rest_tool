@@ -7,18 +7,30 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
-use rest_tool_core::{Item, ItemId};
+use rest_tool_core::{BodyKind, Item, ItemId, ProxyMode, ProxySettings, Variable};
+
+use crate::vars::VarHit;
 
 use crate::config;
-use crate::state::{AppState, Dialog, HeaderRow, MAX_MATCHES, METHODS, ResponseState, Search};
+use crate::file_dialog;
+use crate::state::{
+    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
+    PickTarget, ResponseState, Search,
+};
 use crate::theme::{self, Palette};
 use crate::worker::Worker;
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 pub struct App {
     pub state: AppState,
     worker: Option<Worker>,
+    /// Proxy worker đang dùng (để chỉ gửi khi đổi).
+    worker_proxy: ProxySettings,
     autoquit: Option<Instant>,
+    /// Hộp thoại chọn file đang mở (trên luồng riêng) và nơi nhận kết quả.
+    pick: Option<(PickTarget, Receiver<Option<PathBuf>>)>,
 }
 
 impl App {
@@ -29,9 +41,27 @@ impl App {
             .and_then(|v| v.parse::<u64>().ok())
             .map(|ms| Instant::now() + Duration::from_millis(ms));
         Self {
+            worker_proxy: state.settings.proxy.clone(),
             state,
             worker: None,
             autoquit,
+            pick: None,
+        }
+    }
+
+    /// Mở hộp thoại chọn file cho yêu cầu đang chờ (nếu chưa có hộp thoại nào mở).
+    fn open_pickers(&mut self, ctx: &egui::Context) {
+        for target in self.state.pick_requests.drain(..) {
+            if self.pick.is_some() {
+                continue;
+            }
+            let filter = match target {
+                PickTarget::Collection => file_dialog::Filter::Json,
+                PickTarget::FormRow(_) => file_dialog::Filter::Any,
+            };
+            let ctx = ctx.clone();
+            let rx = file_dialog::pick_file(filter, move || ctx.request_repaint());
+            self.pick = Some((target, rx));
         }
     }
 
@@ -39,10 +69,16 @@ impl App {
         if self.state.outbox.is_empty() {
             return;
         }
+        let proxy = &self.state.settings.proxy;
         let worker = self.worker.get_or_insert_with(|| {
             let ctx = ctx.clone();
-            Worker::spawn(move || ctx.request_repaint())
+            Worker::spawn(proxy.clone(), move || ctx.request_repaint())
         });
+        // Proxy đổi sau khi worker đã chạy: báo trước khi gửi request kế tiếp.
+        if *proxy != self.worker_proxy {
+            worker.set_proxy(proxy.clone());
+        }
+        self.worker_proxy = proxy.clone();
         for (id, spec) in self.state.outbox.drain(..) {
             worker.submit(id, spec);
         }
@@ -54,6 +90,18 @@ impl eframe::App for App {
         if let Some(w) = &self.worker {
             while let Some((id, result)) = w.try_recv() {
                 self.state.receive(id, result);
+            }
+        }
+        if let Some((target, rx)) = &self.pick {
+            let result = match rx.try_recv() {
+                Ok(path) => Some(path),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(None), // luồng hộp thoại không chạy được
+            };
+            if let Some(path) = result {
+                let target = *target;
+                self.pick = None;
+                self.state.apply_pick(target, path);
             }
         }
         if let Some(deadline) = self.autoquit {
@@ -70,6 +118,7 @@ impl eframe::App for App {
         draw(ui, &mut self.state);
         let ctx = ui.ctx().clone();
         self.dispatch(&ctx);
+        self.open_pickers(&ctx);
     }
 
     /// Màu nền xoá khung hình. Mặc định của eframe là xám gần đen, lộ ra thành vạch tối 1 px
@@ -131,6 +180,7 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
         )
         .show(ui, |ui| editor(ui, s));
     dialogs(ui.ctx(), s);
+    crate::vars::popup(ui.ctx(), s);
 }
 
 fn shortcuts(ui: &Ui, s: &mut AppState) {
@@ -154,6 +204,43 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
         ui.data_mut(|d| d.insert_temp(Id::unique(RESPONSE_TAB_ID), ResponseTab::Body));
         ui.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
     }
+}
+
+/// Id của nút bánh răng (Cài đặt) trên thanh trên cùng.
+pub const SETTINGS_BUTTON_ID: &str = "settings_gear";
+
+/// Nút bánh răng tự vẽ bằng vài hình cơ bản: font mặc định của egui không có glyph ⚙,
+/// và nhúng thêm font biểu tượng chỉ vì một nút thì tốn RAM/binary hơn.
+fn gear_button(ui: &mut Ui) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, Id::unique(SETTINGS_BUTTON_ID), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, p.row_hover);
+    }
+    let color = if resp.hovered() { p.accent } else { p.text };
+    let c = rect.center();
+    // Răng là hình thang đặc (không dùng line_segment: vạch kẻ dành cho đường ngăn panel).
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let (d, n) = (vec2(a.cos(), a.sin()), vec2(-a.sin(), a.cos()));
+        let pts = vec![
+            c + d * 4.5 - n * 1.5,
+            c + d * 8.0 - n * 1.2,
+            c + d * 8.0 + n * 1.2,
+            c + d * 4.5 + n * 1.5,
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    }
+    painter.circle_filled(c, 5.8, color);
+    let hole = if resp.hovered() {
+        p.row_hover
+    } else {
+        p.bar_bg
+    };
+    painter.circle_filled(c, 2.4, hole);
+    resp
 }
 
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
@@ -180,6 +267,9 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
 
         // Nút đặt bên phải: tên dài không đẩy được nút ra khỏi cửa sổ.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if gear_button(ui).on_hover_text("Cài đặt (proxy…)").clicked() {
+                s.dialog = Some(Dialog::Settings(s.settings.clone()));
+            }
             let theme_label = if s.dark_mode {
                 "Giao diện sáng"
             } else {
@@ -203,8 +293,131 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
             if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
                 s.save();
             }
+            ui.add_space(8.0);
+            environment_picker(ui, s);
         });
     });
+}
+
+/// Chọn môi trường đang dùng + nút mở hộp thoại sửa biến (bố cục phải sang trái).
+fn environment_picker(ui: &mut Ui, s: &mut AppState) {
+    if ui
+        .button("Biến…")
+        .on_hover_text("Sửa môi trường và biến {{tên}}")
+        .clicked()
+    {
+        s.dialog = Some(Dialog::Environments(EnvDraft::of(&s.collection)));
+    }
+    let current = s
+        .collection
+        .active_environment()
+        .map_or("Không có môi trường", |e| e.name.as_str())
+        .to_string();
+    let mut choice: Option<Option<String>> = None;
+    ComboBox::from_id_salt("environment")
+        .selected_text(current)
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            let active = s.collection.active_env.as_deref();
+            if ui
+                .selectable_label(active.is_none(), "Không có môi trường")
+                .clicked()
+            {
+                choice = Some(None);
+            }
+            for e in &s.collection.environments {
+                if ui
+                    .selectable_label(active == Some(e.name.as_str()), &e.name)
+                    .clicked()
+                {
+                    choice = Some(Some(e.name.clone()));
+                }
+            }
+        });
+    if let Some(name) = choice {
+        s.use_environment(name.as_deref());
+    }
+}
+
+/// Nội dung hộp thoại Môi trường: danh sách môi trường, tên, "đang dùng", bảng biến.
+fn environments_dialog(ui: &mut Ui, d: &mut EnvDraft) {
+    ui.label(
+        RichText::new("Dùng trong request dạng {{tên}}: URL, header, body, form, token.").small(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for i in 0..d.envs.len() {
+            let mut label = d.envs[i].name.clone();
+            if d.active == Some(i) {
+                label.push_str(" ✓");
+            }
+            if ui.selectable_label(d.current == i, label).clicked() {
+                d.current = i;
+            }
+        }
+        let r = ui.add(
+            TextEdit::singleline(&mut d.new_name)
+                .hint_text("Môi trường mới")
+                .desired_width(140.0),
+        );
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if ui.button("+ Thêm").clicked() || enter {
+            d.add();
+        }
+    });
+    ui.separator();
+    if d.envs.is_empty() {
+        ui.weak("Chưa có môi trường. Nhập tên (ví dụ Dev) rồi bấm + Thêm.");
+        return;
+    }
+    let i = d.current.min(d.envs.len() - 1);
+    d.current = i;
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        ui.label("Tên:");
+        ui.add(TextEdit::singleline(&mut d.envs[i].name).desired_width(180.0));
+        let mut is_active = d.active == Some(i);
+        if ui.checkbox(&mut is_active, "Đang dùng").changed() {
+            d.active = is_active.then_some(i);
+        }
+        remove = ui.button("Xoá môi trường").clicked();
+    });
+    if remove {
+        d.remove_current();
+        return;
+    }
+    ui.add_space(4.0);
+    let vars = &mut d.envs[i].variables;
+    let mut remove_var = None;
+    ScrollArea::vertical()
+        .id_salt("env-vars")
+        .max_height(320.0)
+        .show(ui, |ui| {
+            for (j, v) in vars.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut v.enabled, "");
+                    ui.add(
+                        TextEdit::singleline(&mut v.name)
+                            .hint_text("Tên biến")
+                            .desired_width(180.0),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut v.value)
+                            .hint_text("Giá trị")
+                            .desired_width(320.0),
+                    );
+                    if ui.small_button("x").on_hover_text("Xoá biến").clicked() {
+                        remove_var = Some(j);
+                    }
+                });
+            }
+            if ui.button("+ Biến").clicked() {
+                vars.push(Variable::new("", ""));
+            }
+        });
+    if let Some(j) = remove_var {
+        vars.remove(j);
+    }
 }
 
 fn status_bar(ui: &mut Ui, s: &AppState) {
@@ -410,6 +623,7 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum EditorTab {
+    Auth,
     #[default]
     Headers,
     Body,
@@ -453,6 +667,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     }
 
     let p = Palette::of(ui);
+    let mut url_hit = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let method_color = p.method(&s.editor.method);
@@ -478,13 +693,37 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         let sending = s.is_sending();
         let send_label = if sending { "Đang gửi…" } else { "Gửi" };
         let right_width = 230.0;
-        let url = ui.add(
-            TextEdit::singleline(&mut s.editor.url)
-                .id(url_id)
-                .hint_text("https://api.example.com/…  hoặc dán lệnh curl")
-                .margin(Margin::symmetric(10, 7))
-                .desired_width((ui.available_width() - right_width).max(120.0)),
+        let has_vars = s.editor.url.contains("{{");
+        let field = crate::vars::Field {
+            id: Some(url_id),
+            margin: Some(Margin::symmetric(10, 7)),
+            ..crate::vars::Field::line(
+                "https://api.example.com/…  hoặc {{base_url}}/…  hoặc dán lệnh curl",
+                (ui.available_width() - right_width).max(120.0),
+            )
+        };
+        let url = crate::vars::show(
+            ui,
+            &mut s.editor.url,
+            field,
+            s.collection.variables(),
+            &mut url_hit,
         );
+        // Rê chuột vào URL có {{biến}} (không giữ Ctrl): xem URL sau khi thay.
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let url = if has_vars && !ctrl {
+            let (col, raw) = (&s.collection, &s.editor.url);
+            url.on_hover_ui(|ui| {
+                let mut missing = Vec::new();
+                let resolved = rest_tool_core::env::substitute(raw, col.variables(), &mut missing);
+                ui.label(resolved.as_ref());
+                if !missing.is_empty() {
+                    ui.label(format!("Thiếu biến: {}", missing.join(", ")));
+                }
+            })
+        } else {
+            url
+        };
         if url.changed() {
             changed = true;
             if AppState::looks_like_curl(&s.editor.url) {
@@ -526,71 +765,339 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     let tab_id = Id::unique("editor-tab");
     let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
     ui.horizontal(|ui| {
+        let auth_label = match s.editor.auth {
+            AuthMode::None => "Auth".to_string(),
+            AuthMode::Bearer => "Auth (Bearer)".to_string(),
+        };
+        ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
         let n = s.editor.headers.len();
         ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
-        ui.selectable_value(&mut tab, EditorTab::Body, "Body");
+        ui.selectable_value(
+            &mut tab,
+            EditorTab::Body,
+            format!("Body ({})", body_kind_label(s.editor.body_kind)),
+        );
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
 
+    let mut pick = None;
+    let mut vc = VarCtx {
+        vars: s.collection.variables(),
+        hit: url_hit,
+    };
     match tab {
-        EditorTab::Headers => changed |= headers_editor(ui, &mut s.editor.headers),
+        EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p, &mut vc),
+        EditorTab::Headers => {
+            auto_headers_view(ui, &s.editor, &p);
+            changed |= headers_editor(ui, &mut s.editor.headers, &mut vc);
+        }
         EditorTab::Body => {
-            let body_id = Id::unique(BODY_ID);
-            let looks_json = matches!(
-                s.editor.body.trim_start().as_bytes().first(),
-                Some(b'{' | b'[')
-            );
-            ui.horizontal(|ui| {
-                let can_format = looks_json && crate::json::is_valid(&s.editor.body);
-                if ui
-                    .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
-                    .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
-                    .clicked()
-                    && s.editor.format_body_json()
-                {
-                    changed = true;
-                }
-                if looks_json && !can_format && !s.editor.body.trim().is_empty() {
-                    ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
-                }
-            });
-            // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
-            let pasting = ui.memory(|m| m.has_focus(body_id))
-                && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Paste(_))));
-            ScrollArea::vertical()
-                .id_salt("body-scroll")
-                .show(ui, |ui| {
-                    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                        let text = buf.as_str();
-                        let json =
-                            matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['));
-                        ui.painter()
-                            .layout_job(code_job(ui, text, wrap, json, &[], 0))
-                    };
-                    let resp = TextEdit::multiline(&mut s.editor.body)
-                        .id(body_id)
-                        .code_editor()
-                        .desired_rows(10)
-                        .desired_width(f32::INFINITY)
-                        .layouter(&mut layouter)
-                        .show(ui)
-                        .response;
-                    changed |= resp.changed();
-                    // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
-                    if (pasting && resp.changed()) || resp.lost_focus() {
-                        changed |= s.editor.format_body_json();
-                    }
-                });
+            let can_pick = s.picking.is_none() && file_dialog::available();
+            changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick, &mut vc);
         }
     }
+    let hit = vc.hit;
 
     if changed {
         s.commit_editor();
     }
+    // Đã lưu thay đổi đang sửa ở trên, giờ mới mở hộp thoại chọn file cho dòng được bấm.
+    if let Some(i) = pick {
+        s.request_pick(PickTarget::FormRow(i));
+    }
+    crate::vars::open_popup(s, hit);
 }
 
-fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
+/// Biến của môi trường đang dùng (mượn) + biến đang được Ctrl + rê chuột trong khung hình này.
+struct VarCtx<'a> {
+    vars: &'a [Variable],
+    hit: Option<VarHit>,
+}
+
+/// Ô nhập một dòng có tô biến.
+fn single(
+    ui: &mut Ui,
+    vc: &mut VarCtx,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> egui::Response {
+    crate::vars::show(
+        ui,
+        text,
+        crate::vars::Field::line(hint, width),
+        vc.vars,
+        &mut vc.hit,
+    )
+}
+
+fn body_kind_label(kind: BodyKind) -> &'static str {
+    match kind {
+        BodyKind::None => "Không có",
+        BodyKind::Text => "Text",
+        BodyKind::Json => "JSON",
+        BodyKind::Xml => "XML",
+        BodyKind::Form => "Form URL-encoded",
+        BodyKind::Multipart => "Multipart",
+    }
+}
+
+/// Tab Auth: chọn kiểu xác thực; trước mắt có Bearer token (JWT).
+fn auth_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Kiểu");
+        let text = match e.auth {
+            AuthMode::None => "Không có",
+            AuthMode::Bearer => "Bearer Token (JWT)",
+        };
+        ComboBox::from_id_salt("auth-kind")
+            .selected_text(text)
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(&mut e.auth, AuthMode::None, "Không có")
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut e.auth, AuthMode::Bearer, "Bearer Token (JWT)")
+                    .changed();
+            });
+    });
+    ui.add_space(6.0);
+    match e.auth {
+        AuthMode::None => {
+            ui.label(RichText::new("Request này không dùng xác thực.").color(p.weak));
+        }
+        AuthMode::Bearer => {
+            ui.label("Token");
+            let field = crate::vars::Field {
+                id: Some(Id::unique(TOKEN_ID)),
+                rows: 3,
+                mono: true,
+                ..crate::vars::Field::line(
+                    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9…  hoặc {{token}}",
+                    f32::INFINITY,
+                )
+            };
+            changed |= crate::vars::show(ui, &mut e.token, field, vc.vars, &mut vc.hit).changed();
+            ui.label(
+                RichText::new("Gửi dạng header: Authorization: Bearer <token>")
+                    .color(p.weak)
+                    .small(),
+            );
+            if e.auth_overridden_by_header() {
+                ui.label(
+                    RichText::new(
+                        "Tab Headers đang có header Authorization tự đặt: header đó sẽ được dùng thay cho tab Auth.",
+                    )
+                    .color(p.warn)
+                    .small(),
+                );
+            }
+        }
+    }
+    changed
+}
+
+/// Header được thêm tự động khi gửi (Authorization từ tab Auth, Content-Type theo kiểu body).
+fn auto_headers_view(ui: &mut Ui, e: &Editor, p: &Palette) {
+    let auto = e.auto_headers();
+    if auto.is_empty() {
+        return;
+    }
+    Frame::new()
+        .fill(p.bar_bg)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Tự động thêm khi gửi (header tự đặt cùng tên sẽ thay thế):")
+                    .color(p.weak)
+                    .small(),
+            );
+            for h in &auto {
+                let value = if h.name.eq_ignore_ascii_case("authorization") && h.value.len() > 24 {
+                    format!("{}…", &h.value[..h.value.floor_char_boundary(24)])
+                } else {
+                    h.value.clone()
+                };
+                ui.label(
+                    RichText::new(format!("{}: {value}", h.name))
+                        .monospace()
+                        .color(p.weak),
+                );
+            }
+        });
+    ui.add_space(4.0);
+}
+
+/// Tab Body: chọn kiểu dữ liệu, rồi sửa nội dung theo kiểu đó.
+/// `can_pick`: bật nút "Chọn…" cho dòng file; dòng được bấm ghi vào `pick`.
+fn body_editor(
+    ui: &mut Ui,
+    e: &mut Editor,
+    p: &Palette,
+    can_pick: bool,
+    pick: &mut Option<usize>,
+    vc: &mut VarCtx,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for kind in BodyKind::ALL {
+            if ui
+                .selectable_value(&mut e.body_kind, kind, body_kind_label(kind))
+                .changed()
+            {
+                changed = true;
+                if kind == BodyKind::Json {
+                    e.format_body_json();
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    match e.body_kind {
+        BodyKind::None => {
+            ui.label(RichText::new("Request này không gửi body.").color(p.weak));
+        }
+        BodyKind::Form | BodyKind::Multipart => {
+            let multipart = e.body_kind == BodyKind::Multipart;
+            changed |= form_editor(ui, &mut e.form, multipart, can_pick, pick, vc);
+        }
+        _ => changed |= raw_body_editor(ui, e, p, vc),
+    }
+    changed
+}
+
+fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) -> bool {
+    let mut changed = false;
+    let json = e.body_kind == BodyKind::Json;
+    let body_id = Id::unique(BODY_ID);
+    if json {
+        ui.horizontal(|ui| {
+            let can_format = crate::json::is_valid(&e.body);
+            if ui
+                .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
+                .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
+                .clicked()
+                && e.format_body_json()
+            {
+                changed = true;
+            }
+            if !can_format && !e.body.trim().is_empty() {
+                ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
+            }
+        });
+    }
+    // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
+    let pasting = ui.memory(|m| m.has_focus(body_id))
+        && ui.input(|i| i.events.iter().any(|ev| matches!(ev, Event::Paste(_))));
+    ScrollArea::vertical()
+        .id_salt("body-scroll")
+        .show(ui, |ui| {
+            let vars = vc.vars;
+            let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                let text = buf.as_str();
+                let spans = crate::vars::spans(text, vars);
+                ui.painter()
+                    .layout_job(code_job(ui, text, wrap, json, &[], 0, &spans))
+            };
+            let out = TextEdit::multiline(&mut e.body)
+                .id(body_id)
+                .code_editor()
+                .desired_rows(10)
+                .desired_width(f32::INFINITY)
+                .layouter(&mut layouter)
+                .show(ui);
+            if let Some(h) = crate::vars::hit_test(ui, &out) {
+                vc.hit = Some(h);
+            }
+            let resp = out.response.response;
+            changed |= resp.changed();
+            // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
+            if json && ((pasting && resp.changed()) || resp.lost_focus()) {
+                changed |= e.format_body_json();
+            }
+        });
+    changed
+}
+
+/// Bảng dòng form-urlencoded / multipart. Multipart: mỗi dòng chọn Text hoặc File (đường dẫn).
+/// Dòng file (multipart) có nút "Chọn…" mở hộp thoại chọn file; chỉ số dòng được bấm ghi vào `pick`.
+fn form_editor(
+    ui: &mut Ui,
+    rows: &mut Vec<FormRow>,
+    multipart: bool,
+    can_pick: bool,
+    pick: &mut Option<usize>,
+    vc: &mut VarCtx,
+) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    ScrollArea::vertical()
+        .id_salt("form-scroll")
+        .show(ui, |ui| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    changed |= ui.checkbox(&mut row.enabled, "").changed();
+                    let name_w = (ui.available_width() * 0.28).clamp(120.0, 260.0);
+                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
+                    if multipart {
+                        let label = if row.file { "File" } else { "Text" };
+                        if ui
+                            .button(label)
+                            .on_hover_text("Đổi giữa giá trị chữ và file")
+                            .clicked()
+                        {
+                            row.file = !row.file;
+                            changed = true;
+                        }
+                    } else if row.file {
+                        // Form URL-encoded không gửi được file: dòng file bị bỏ qua.
+                        ui.label("(file, bỏ qua)");
+                    }
+                    let hint = if row.file {
+                        "Đường dẫn file, ví dụ C:\\anh.png"
+                    } else {
+                        "Giá trị"
+                    };
+                    let show_pick = multipart && row.file && file_dialog::available();
+                    let reserve = if show_pick { 110.0 } else { 44.0 };
+                    let value_w = (ui.available_width() - reserve).max(120.0);
+                    changed |= single(ui, vc, &mut row.value, hint, value_w).changed();
+                    if show_pick {
+                        let r = ui
+                            .add_enabled(can_pick, egui::Button::new("Chọn…"))
+                            .on_hover_text("Mở hộp thoại chọn file");
+                        #[cfg(test)]
+                        ui.data_mut(|d| d.insert_temp(Id::unique(("pick-button", i)), r.rect));
+                        if r.clicked() {
+                            *pick = Some(i);
+                        }
+                    }
+                    if ui.small_button("x").on_hover_text("Xoá dòng").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if ui.button("+ Dòng").clicked() {
+                rows.push(FormRow {
+                    enabled: true,
+                    ..Default::default()
+                });
+                changed = true;
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+        changed = true;
+    }
+    changed
+}
+
+fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>, vc: &mut VarCtx) -> bool {
     let mut changed = false;
     let mut remove = None;
     ScrollArea::vertical()
@@ -601,21 +1108,9 @@ fn headers_editor(ui: &mut Ui, rows: &mut Vec<HeaderRow>) -> bool {
                 ui.horizontal(|ui| {
                     changed |= ui.checkbox(&mut row.enabled, "").changed();
                     let name_w = (ui.available_width() * 0.32).clamp(140.0, 300.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.name)
-                                .hint_text("Tên")
-                                .desired_width(name_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
                     let value_w = (ui.available_width() - 44.0).max(120.0);
-                    changed |= ui
-                        .add(
-                            TextEdit::singleline(&mut row.value)
-                                .hint_text("Giá trị")
-                                .desired_width(value_w),
-                        )
-                        .changed();
+                    changed |= single(ui, vc, &mut row.value, "Giá trị", value_w).changed();
                     if ui.small_button("x").on_hover_text("Xoá header").clicked() {
                         remove = Some(i);
                     }
@@ -736,6 +1231,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                                 color_json,
                                 marks,
                                 search.current,
+                                &[],
                             ))
                         };
                         let mut text: &str = &v.body;
@@ -795,6 +1291,7 @@ pub fn code_job(
     color_json: bool,
     marks: &[(usize, usize)],
     current: usize,
+    vars: &[crate::vars::VarSpan],
 ) -> LayoutJob {
     let p = Palette::of(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -829,10 +1326,11 @@ pub fn code_job(
             };
             if end <= pos || !text.is_char_boundary(end) {
                 // Chỗ khớp cũ không còn khớp văn bản: vẽ phần còn lại không tô nền.
-                job.append(&text[pos..e], 0.0, fmt(&font, color, Color32::TRANSPARENT));
+                let f = fmt(&font, color, Color32::TRANSPARENT);
+                crate::vars::append(&mut job, text, pos, e, &f, vars, &p);
                 return;
             }
-            job.append(&text[pos..end], 0.0, fmt(&font, color, bg));
+            crate::vars::append(&mut job, text, pos, end, &fmt(&font, color, bg), vars, &p);
             pos = end;
         }
     };
@@ -853,13 +1351,19 @@ fn fmt(font: &egui::FontId, color: Color32, background: Color32) -> TextFormat {
     }
 }
 
-/// Mở tab Body của editor (dùng khi chụp màn hình tự động: RT_GUI_TAB=body).
-pub fn show_body_tab(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+/// Mở sẵn một tab của editor (dùng khi chụp màn hình tự động: RT_GUI_TAB=auth|headers|body).
+pub fn show_tab(ctx: &egui::Context, name: &str) {
+    let tab = match name {
+        "auth" => EditorTab::Auth,
+        "body" => EditorTab::Body,
+        _ => EditorTab::Headers,
+    };
+    ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), tab));
 }
 
 const RESPONSE_TAB_ID: &str = "response-tab";
 const BODY_ID: &str = "request-body";
+const TOKEN_ID: &str = "auth-token";
 const SEARCH_ID: &str = "search-input";
 
 /// Thanh tìm kiếm: ô nhập, số kết quả, Trước/Sau, phân biệt hoa thường, Đóng.
@@ -990,10 +1494,14 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
         Dialog::ImportCurl { .. } => "Import cURL",
         Dialog::OpenCollection { .. } => "Mở collection",
         Dialog::ConfirmDelete { .. } => "Xoá",
+        Dialog::Environments(_) => "Môi trường",
+        Dialog::Settings(_) => "Cài đặt",
     };
 
     let mut keep = true;
     let mut ok = false;
+    let can_pick = s.picking.is_none();
+    let mut pick = false;
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -1014,8 +1522,18 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.label(
                         "Đường dẫn file collection (.json). File chưa có sẽ được tạo khi Lưu.",
                     );
-                    let r = ui.add(TextEdit::singleline(path).desired_width(480.0));
-                    ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                    ui.horizontal(|ui| {
+                        let r = ui.add(TextEdit::singleline(path).desired_width(480.0));
+                        ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                        if file_dialog::available()
+                            && ui
+                                .add_enabled(can_pick, egui::Button::new("Chọn file…"))
+                                .on_hover_text("Mở hộp thoại chọn file .json")
+                                .clicked()
+                        {
+                            pick = true;
+                        }
+                    });
                 }
                 Dialog::ImportCurl { text } => {
                     ui.label("Dán lệnh curl (bash hoặc cmd của Chrome):");
@@ -1029,6 +1547,8 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                 Dialog::ConfirmDelete { label, .. } => {
                     ui.label(format!("Xoá \"{label}\"? Xoá thư mục sẽ xoá cả bên trong."));
                 }
+                Dialog::Environments(d) => environments_dialog(ui, d),
+                Dialog::Settings(d) => settings_dialog(ui, d),
             }
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -1043,8 +1563,66 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     if !keep {
         return;
     }
+    if pick {
+        s.request_pick(PickTarget::Collection);
+    }
     // Bấm OK: thực hiện; hộp thoại còn mở (Some) nếu dữ liệu chưa hợp lệ.
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
+}
+
+/// Nội dung hộp thoại Cài đặt. Hiện chỉ có mục Proxy.
+fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
+    let p = Palette::of(ui);
+    ui.label(RichText::new("Proxy").strong());
+    let proxy = &mut d.proxy;
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut proxy.mode, ProxyMode::Off, "Tắt");
+        ui.radio_value(&mut proxy.mode, ProxyMode::Custom, "Tuỳ chỉnh");
+        ui.radio_value(&mut proxy.mode, ProxyMode::Auto, "Tự phát hiện");
+    });
+    match proxy.mode {
+        ProxyMode::Off => {
+            ui.label(RichText::new("Kết nối trực tiếp, bỏ qua mọi proxy.").color(p.weak));
+        }
+        ProxyMode::Auto => {
+            ui.label(
+                RichText::new(
+                    "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
+                )
+                .color(p.weak),
+            );
+        }
+        ProxyMode::Custom => {
+            egui::Grid::new("proxy_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Địa chỉ");
+                    ui.add(
+                        TextEdit::singleline(&mut proxy.url)
+                            .hint_text("http://127.0.0.1:8080")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                    ui.label("Bỏ qua");
+                    ui.add(
+                        TextEdit::singleline(&mut proxy.bypass)
+                            .hint_text("localhost, 127.0.0.1, .noi-bo.vn")
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                });
+            ui.label(
+                RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+            );
+            if !proxy.url.trim().is_empty()
+                && let Err(e) = proxy.validate()
+            {
+                ui.label(RichText::new(e).color(p.error));
+            }
+        }
+    }
+    ui.add_space(6.0);
 }
 
 fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
@@ -1074,6 +1652,20 @@ fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
             }
         }
         Dialog::ConfirmDelete { id, .. } => s.delete(id),
+        Dialog::Environments(d) => {
+            if let Err(d) = s.apply_environments(d) {
+                return Some(Dialog::Environments(d));
+            }
+        }
+        Dialog::Settings(d) => match s.apply_settings(d) {
+            Err(d) => return Some(Dialog::Settings(d)),
+            Ok(true) => {
+                if let Err(e) = config::save_settings(&s.settings) {
+                    s.error(format!("Đã áp dụng nhưng không lưu được cài đặt: {e}"));
+                }
+            }
+            Ok(false) => {}
+        },
         // Tên/đường dẫn trống: giữ hộp thoại mở.
         other => return Some(other),
     }
@@ -1176,6 +1768,16 @@ mod tests {
                 id,
                 label: "z".into(),
             },
+            Dialog::Environments(EnvDraft::default()),
+            Dialog::Settings(Default::default()),
+            Dialog::Environments(EnvDraft {
+                envs: vec![rest_tool_core::Environment {
+                    name: "Dev".into(),
+                    variables: vec![Variable::new("base_url", "http://h")],
+                }],
+                active: Some(0),
+                ..Default::default()
+            }),
         ] {
             s.dialog = Some(d.clone());
             frame(&ctx, &mut s, vec![]);
@@ -1185,6 +1787,109 @@ mod tests {
         s.dialog = None;
         s.response = ResponseState::Failed("hết giờ".into());
         frame(&ctx, &mut s, vec![]);
+    }
+
+    #[test]
+    fn top_bar_shows_active_environment_and_resolved_url_renders() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        s.collection
+            .environment_mut("Dev")
+            .unwrap()
+            .set("base_url", "http://h");
+        s.use_environment(Some("Dev"));
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.url = "{{base_url}}/p".into();
+        frame(&ctx, &mut s, vec![]);
+        let out = ctx.run_ui(RawInput::default(), |ui| draw(ui, &mut s));
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Dev"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Biến…"), "{texts:?}");
+    }
+
+    /// Khung hình với chuột tại `pos` và Ctrl đang giữ (hoặc không).
+    fn hover(ctx: &egui::Context, s: &mut AppState, pos: egui::Pos2, ctrl: bool) {
+        let modifiers = if ctrl {
+            egui::Modifiers::COMMAND
+        } else {
+            egui::Modifiers::NONE
+        };
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events: vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| draw(ui, s))
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn ctrl_hover_on_url_variable_opens_popup_to_view_and_edit_it() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        s.collection
+            .environment_mut("Dev")
+            .unwrap()
+            .set("tv360_host", "http://h");
+        s.use_environment(Some("Dev"));
+        s.dirty = false;
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.url = "{{tv360_host}}/p/{{thieu}}".into();
+        frame(&ctx, &mut s, vec![]);
+        let url = ctx.read_response(Id::unique(URL_ID)).unwrap().rect;
+        // Lề trái ô URL là 10 px: điểm này nằm trên "{{tv360_host}}".
+        let on_var = pos2(url.left() + 24.0, url.center().y);
+
+        hover(&ctx, &mut s, on_var, false);
+        hover(&ctx, &mut s, on_var, false);
+        assert_eq!(s.var_popup, None, "không giữ Ctrl thì không mở popup");
+
+        hover(&ctx, &mut s, on_var, true);
+        hover(&ctx, &mut s, on_var, true);
+        let popup = s.var_popup.clone().expect("Ctrl + rê chuột mở popup");
+        assert_eq!(popup.name, "tv360_host");
+
+        // Popup vẽ được và sửa được giá trị (ghi thẳng vào môi trường đang dùng).
+        ctx.memory_mut(|m| m.request_focus(Id::unique(crate::vars::POPUP_VALUE_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text(":8080".into())]);
+        assert_eq!(
+            s.collection.active_environment().unwrap().get("tv360_host"),
+            Some("http://h:8080")
+        );
+        assert!(s.dirty);
+        assert!(s.copy_as_curl().contains("http://h:8080/p/"));
+
+        // Chuột rời đi, nhả Ctrl: popup vẫn mở để sửa tiếp; Esc thì đóng.
+        hover(&ctx, &mut s, pos2(600.0, 700.0), false);
+        assert!(s.var_popup.is_some());
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert_eq!(s.var_popup, None);
+
+        // Biến thiếu (nằm sau): rê dần sang phải đến khi gặp; popup cho thêm vào môi trường.
+        for i in 0..40 {
+            let p = pos2(url.left() + 10.0 + i as f32 * 8.0, url.center().y);
+            hover(&ctx, &mut s, p, true);
+            hover(&ctx, &mut s, p, true);
+            if s.var_popup.as_ref().is_some_and(|v| v.name == "thieu") {
+                break;
+            }
+        }
+        assert_eq!(s.var_popup.as_ref().unwrap().name, "thieu");
+        assert!(s.active_variable_mut("thieu").is_none());
+        s.add_active_variable("thieu");
+        assert_eq!(s.active_variable_mut("thieu").unwrap().value, "");
     }
 
     fn key(k: Key, modifiers: egui::Modifiers) -> Event {
@@ -1269,7 +1974,7 @@ mod tests {
         let mark = (val + 1, val + 1 + "Hà".len());
         let mut checked = false;
         ctx.run_ui(RawInput::default(), |ui| {
-            let job = code_job(ui, text, 500.0, true, &[mark], 0);
+            let job = code_job(ui, text, 500.0, true, &[mark], 0, &[]);
             assert_eq!(job.text, text, "không đổi nội dung");
             assert_eq!(color_at(&job, key).0, p.json(crate::json::Kind::Key));
             assert_eq!(color_at(&job, val).0, p.json(crate::json::Kind::Str));
@@ -1280,7 +1985,7 @@ mod tests {
             assert_ne!(bg, Color32::TRANSPARENT);
             assert_eq!(color_at(&job, val).1, Color32::TRANSPARENT);
 
-            let plain = code_job(ui, text, 500.0, false, &[], 0);
+            let plain = code_job(ui, text, 500.0, false, &[], 0, &[]);
             assert_eq!(plain.sections.len(), 1, "không phải JSON thì không tô màu");
             checked = true;
         })
@@ -1293,12 +1998,70 @@ mod tests {
         ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
     }
 
+    fn click_at(ctx: &egui::Context, s: &mut AppState, p: egui::Pos2) {
+        let press = |pressed| Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, s, vec![Event::PointerMoved(p)]);
+        frame(ctx, s, vec![press(true)]);
+        frame(ctx, s, vec![press(false)]);
+    }
+
+    /// Nút "Chọn…" chỉ có ở dòng file của multipart; bấm thì xếp yêu cầu mở hộp thoại cho đúng dòng,
+    /// và bị khoá khi đang có hộp thoại mở.
+    #[test]
+    fn pick_button_on_file_row_requests_dialog() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.body_kind = BodyKind::Multipart;
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "note".into(),
+                value: "hi".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "avatar".into(),
+                value: String::new(),
+                file: true,
+            },
+        ];
+        ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
+        frame(&ctx, &mut s, vec![]);
+
+        let rect_of = |i: usize| ctx.data(|d| d.get_temp::<Rect>(Id::unique(("pick-button", i))));
+        assert!(rect_of(0).is_none(), "dòng text không có nút Chọn…");
+        let rect = rect_of(1).expect("dòng file có nút Chọn…");
+
+        click_at(&ctx, &mut s, rect.center());
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        // Đang mở hộp thoại: bấm lần nữa không xếp thêm.
+        s.pick_requests.clear();
+        click_at(&ctx, &mut s, rect.center());
+        assert!(s.pick_requests.is_empty());
+
+        // Có kết quả: đường dẫn vào dòng và hiển thị lại được.
+        s.apply_pick(PickTarget::FormRow(1), Some(PathBuf::from("C:\\a.png")));
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.editor.form[1].value, "C:\\a.png");
+    }
+
     #[test]
     fn pasting_json_into_body_formats_it() {
         let ctx = egui::Context::default();
         let mut s = sample();
         let id = s.collection.find_by_path(&["Ping"]).unwrap();
         s.select(id);
+        s.editor.body_kind = BodyKind::Json; // người dùng chọn JSON trong tab Body
         open_body_tab(&ctx);
         frame(&ctx, &mut s, vec![]);
         frame(
@@ -1323,6 +2086,7 @@ mod tests {
         let mut s = sample();
         let id = s.collection.find_by_path(&["Ping"]).unwrap();
         s.select(id);
+        s.editor.body_kind = BodyKind::Json; // người dùng chọn JSON trong tab Body
         open_body_tab(&ctx);
         frame(&ctx, &mut s, vec![]);
         frame(&ctx, &mut s, vec![Event::Text(r#"{"x":1}"#.into())]);
@@ -1331,6 +2095,76 @@ mod tests {
         frame(&ctx, &mut s, vec![]);
         frame(&ctx, &mut s, vec![]);
         assert_eq!(s.editor.body, "{\n  \"x\": 1\n}", "rời ô thì định dạng");
+    }
+
+    fn open_tab(ctx: &egui::Context, tab: EditorTab) {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), tab));
+    }
+
+    #[test]
+    fn typing_bearer_token_in_auth_tab_saves_auth() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.auth = AuthMode::Bearer;
+        open_tab(&ctx, EditorTab::Auth);
+        ctx.memory_mut(|m| m.request_focus(Id::unique(TOKEN_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text("eyJ.abc.def".into())]);
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.auth,
+            Some(rest_tool_core::Auth::Bearer {
+                token: "eyJ.abc.def".into()
+            })
+        );
+        assert!(s.dirty);
+        // Tab Headers hiện header tự động.
+        open_tab(&ctx, EditorTab::Headers);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(
+            s.editor.auto_headers(),
+            vec![Header::new("Authorization", "Bearer eyJ.abc.def")]
+        );
+    }
+
+    #[test]
+    fn every_body_kind_and_auth_mode_renders() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "a".into(),
+                value: "1".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "f".into(),
+                value: "C:/x.png".into(),
+                file: true,
+            },
+        ];
+        s.editor.headers.push(HeaderRow {
+            enabled: true,
+            name: "Authorization".into(),
+            value: "Basic x".into(),
+        });
+        for mode in [AuthMode::None, AuthMode::Bearer] {
+            s.editor.auth = mode;
+            open_tab(&ctx, EditorTab::Auth);
+            frame(&ctx, &mut s, vec![]);
+        }
+        for kind in BodyKind::ALL {
+            s.editor.body_kind = kind;
+            for tab in [EditorTab::Body, EditorTab::Headers] {
+                open_tab(&ctx, tab);
+                frame(&ctx, &mut s, vec![]);
+            }
+        }
     }
 
     #[test]
@@ -1373,6 +2207,52 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace() && !ctx.fonts_mut(|f| f.has_glyph(&font, *c)))
             .collect()
+    }
+
+    #[test]
+    fn clicking_settings_icon_opens_dialog_with_current_settings() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.settings.proxy = ProxySettings::custom("http://p:8080");
+        frame(&ctx, &mut s, vec![]);
+        // Nút bánh răng nằm trên thanh trên cùng, góc phải; bấm vào giữa nút.
+        let rect = ctx
+            .read_response(Id::unique(SETTINGS_BUTTON_ID))
+            .expect("không thấy nút cài đặt")
+            .rect;
+        assert!(rect.min.y < 40.0 && rect.max.x > 1100.0, "{rect:?}");
+        let pos = rect.center();
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, &mut s, vec![press(true), press(false)]);
+        assert_eq!(s.dialog, Some(Dialog::Settings(s.settings.clone())));
+
+        // Mỗi chế độ vẽ được, hộp thoại còn mở khi chưa bấm OK.
+        for mode in [ProxyMode::Off, ProxyMode::Custom, ProxyMode::Auto] {
+            let mut d = s.settings.clone();
+            d.proxy.mode = mode;
+            s.dialog = Some(Dialog::Settings(d.clone()));
+            frame(&ctx, &mut s, vec![]);
+            assert_eq!(s.dialog, Some(Dialog::Settings(d)));
+        }
+    }
+
+    #[test]
+    fn confirm_invalid_custom_proxy_keeps_dialog_open() {
+        let mut s = sample();
+        let before = s.settings.clone();
+        let d = crate::state::Settings {
+            proxy: ProxySettings::custom(""),
+        };
+        let kept = confirm(&mut s, Dialog::Settings(d.clone()));
+        assert_eq!(kept, Some(Dialog::Settings(d)));
+        assert_eq!(s.settings, before, "không áp dụng cấu hình sai");
+        assert!(s.status.as_ref().is_some_and(|st| st.is_error));
     }
 
     /// Mỗi font ứng viên có trên máy phải đủ chữ tiếng Việt, nếu không thì danh sách sai.

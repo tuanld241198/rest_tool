@@ -4,6 +4,8 @@
 |-------|----------|------|
 | [codegraph-update](codegraph-update/SKILL.md) | `/codegraph-update` | Cập nhật lại index CodeGraph |
 | [resume-work](resume-work/SKILL.md) | `/resume-work` | Làm tiếp việc dở dang với ít token nhất |
+| [bat-dau](bat-dau/SKILL.md) | `/bat-dau` | Bắt đầu yêu cầu: pull dev, tạo nhánh riêng, tra CodeGraph (bắt buộc) |
+| [ket-thuc](ket-thuc/SKILL.md) | `/ket-thuc` | Kết thúc yêu cầu: verify, report, commit, push nhánh; người dùng tự tạo PR (bắt buộc) |
 
 Mỗi skill là một thư mục con có file `SKILL.md`:
 

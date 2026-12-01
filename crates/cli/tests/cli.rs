@@ -122,6 +122,79 @@ fn col_errors_do_not_touch_file() {
 }
 
 #[test]
+fn col_env_configure_and_run_with_variables() {
+    let server = testkit::http_server();
+    let f = temp_file("env");
+    ok(&["col", "new", &f]);
+    ok(&[
+        "col",
+        "add",
+        &f,
+        "Who",
+        "--curl",
+        "curl '{{base_url}}/headers' -H 'X-Env: {{name}}'",
+    ]);
+
+    // Chưa chọn môi trường: thiếu biến → lỗi rõ ràng, không gửi.
+    let (success, v) = rt(&["col", "run", &f, "Who"]);
+    assert!(!success);
+    let msg = v["error"].as_str().unwrap();
+    assert!(msg.contains("thiếu biến: base_url, name"), "{msg}");
+
+    ok(&["col", "env", "add", &f, "Dev"]);
+    ok(&["col", "env", "add", &f, "Prod"]);
+    let (success, v) = rt(&["col", "env", "add", &f, "Dev"]);
+    assert!(!success && v["error"].as_str().unwrap().contains("đã có"));
+    ok(&["col", "env", "set", &f, "Dev", "base_url", &server.url("")]);
+    ok(&["col", "env", "set", &f, "Dev", "name", "dev"]);
+    ok(&[
+        "col",
+        "env",
+        "set",
+        &f,
+        "Prod",
+        "base_url",
+        "http://không-dùng",
+    ]);
+    ok(&["col", "env", "use", &f, "Dev"]);
+
+    let ls = ok(&["col", "env", "ls", &f]);
+    assert_eq!(ls["active"], "Dev");
+    assert_eq!(ls["environments"][0]["variables"][1]["value"], "dev");
+
+    let resp = ok(&["col", "run", &f, "Who"]);
+    let echoed: Value = serde_json::from_str(resp["body"].as_str().unwrap()).unwrap();
+    assert_eq!(echoed["x-env"], "dev");
+
+    // --var ghi đè biến của môi trường cho một lần chạy.
+    let resp = ok(&["col", "run", &f, "Who", "--var", "name=override"]);
+    let echoed: Value = serde_json::from_str(resp["body"].as_str().unwrap()).unwrap();
+    assert_eq!(echoed["x-env"], "override");
+
+    // --env chọn môi trường khác chỉ cho lần chạy này; Prod thiếu biến `name`.
+    let (success, v) = rt(&["col", "run", &f, "Who", "--env", "Prod"]);
+    assert!(!success);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("thiếu biến: name (môi trường: Prod)")
+    );
+
+    ok(&["col", "env", "unset", &f, "Dev", "name"]);
+    let (success, _) = rt(&["col", "env", "unset", &f, "Dev", "name"]);
+    assert!(!success, "xoá biến không có là lỗi");
+    ok(&["col", "env", "rm", &f, "Dev"]);
+    let ls = ok(&["col", "env", "ls", &f]);
+    assert_eq!(
+        ls["active"],
+        Value::Null,
+        "xoá môi trường đang dùng thì bỏ chọn"
+    );
+    ok(&["col", "env", "use", &f]);
+}
+
+#[test]
 fn to_curl_from_stdin_json() {
     let (ok, v) = rt_stdin(
         &["to-curl"],

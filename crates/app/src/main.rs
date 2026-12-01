@@ -3,11 +3,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod file_dialog;
 mod fonts;
 mod json;
 mod state;
 mod theme;
 mod ui;
+mod vars;
 mod worker;
 
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ fn main() -> eframe::Result {
         .unwrap_or_else(config::default_collection_path);
     let mut state = state::AppState::open(path);
     state.dark_mode = config::load_dark_mode();
+    state.settings = config::load_settings();
 
     // Dùng cho chụp màn hình/đo tự động: chọn sẵn request theo đường dẫn "Thư mục/Tên".
     if let Ok(path) = std::env::var("RT_GUI_SELECT_PATH") {
@@ -32,6 +35,16 @@ fn main() -> eframe::Result {
     if let Ok(q) = std::env::var("RT_GUI_SEARCH") {
         state.search.open = true;
         state.search.query = q;
+    }
+    // Dùng cho chụp màn hình: mở sẵn hộp thoại Cài đặt ở chế độ proxy off|custom|auto.
+    if let Ok(mode) = std::env::var("RT_GUI_SETTINGS") {
+        let mut d = state.settings.clone();
+        d.proxy.mode = match mode.as_str() {
+            "off" => rest_tool_core::ProxyMode::Off,
+            "custom" => rest_tool_core::ProxyMode::Custom,
+            _ => rest_tool_core::ProxyMode::Auto,
+        };
+        state.dialog = Some(state::Dialog::Settings(d));
     }
     if let Ok(dark) = std::env::var("RT_GUI_DARK") {
         state.dark_mode = dark == "1";
@@ -62,8 +75,8 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, state.dark_mode);
-            if std::env::var("RT_GUI_TAB").as_deref() == Ok("body") {
-                ui::show_body_tab(&cc.egui_ctx);
+            if let Ok(tab) = std::env::var("RT_GUI_TAB") {
+                ui::show_tab(&cc.egui_ctx, &tab);
             }
             Ok(Box::new(ui::App::new(state)))
         }),

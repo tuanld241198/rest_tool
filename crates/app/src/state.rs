@@ -3,9 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
-    Collection, CollectionError, Header, Item, ItemId, RequestSpec, ResponseData, parse_curl,
-    to_curl,
+    Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
+    RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
 };
+
+pub use crate::config::Settings;
 
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
 pub const MAX_BODY_DISPLAY: usize = 512 * 1024;
@@ -21,6 +23,25 @@ pub struct HeaderRow {
     pub value: String,
 }
 
+/// Kiểu xác thực chọn trong tab Auth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthMode {
+    #[default]
+    None,
+    /// Bearer token (JWT).
+    Bearer,
+}
+
+/// Một dòng của body form-urlencoded / multipart.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FormRow {
+    pub enabled: bool,
+    pub name: String,
+    pub value: String,
+    /// Multipart: giá trị là đường dẫn file.
+    pub file: bool,
+}
+
 /// Bản đang sửa của request được chọn (hoặc request nháp khi chưa chọn gì).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Editor {
@@ -30,6 +51,11 @@ pub struct Editor {
     pub headers: Vec<HeaderRow>,
     pub body: String,
     pub timeout_ms: Option<u64>,
+    pub auth: AuthMode,
+    /// Token của Bearer; giữ lại khi đổi sang "Không có" để đổi lại không mất.
+    pub token: String,
+    pub body_kind: BodyKind,
+    pub form: Vec<FormRow>,
 }
 
 impl Default for Editor {
@@ -41,12 +67,20 @@ impl Default for Editor {
             headers: Vec::new(),
             body: String::new(),
             timeout_ms: None,
+            auth: AuthMode::None,
+            token: String::new(),
+            body_kind: BodyKind::None,
+            form: Vec::new(),
         }
     }
 }
 
 impl Editor {
     pub fn from_spec(name: &str, spec: &RequestSpec) -> Self {
+        let (auth, token) = match &spec.auth {
+            Some(Auth::Bearer { token }) => (AuthMode::Bearer, token.clone()),
+            None => (AuthMode::None, String::new()),
+        };
         Self {
             name: name.to_string(),
             method: spec.method.clone(),
@@ -62,6 +96,20 @@ impl Editor {
                 .collect(),
             body: spec.body.clone().unwrap_or_default(),
             timeout_ms: spec.timeout_ms,
+            auth,
+            token,
+            // File cũ chưa có body_kind: hiện kiểu tự nhận diện được.
+            body_kind: prepare::effective_kind(spec),
+            form: spec
+                .form
+                .iter()
+                .map(|f| FormRow {
+                    enabled: f.enabled,
+                    name: f.name.clone(),
+                    value: f.value.clone(),
+                    file: f.file,
+                })
+                .collect(),
         }
     }
 
@@ -78,7 +126,69 @@ impl Editor {
                 .collect(),
             body: (!self.body.is_empty()).then(|| self.body.clone()),
             timeout_ms: self.timeout_ms,
+            auth: match self.auth {
+                AuthMode::None => None,
+                AuthMode::Bearer => Some(Auth::Bearer {
+                    token: self.token.clone(),
+                }),
+            },
+            body_kind: Some(self.body_kind),
+            form: self
+                .form
+                .iter()
+                .filter(|f| !f.name.trim().is_empty())
+                .map(|f| FormField {
+                    name: f.name.trim().to_string(),
+                    value: f.value.clone(),
+                    file: f.file,
+                    enabled: f.enabled,
+                })
+                .collect(),
         }
+    }
+
+    fn has_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|h| h.enabled && h.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// Header sẽ được thêm tự động khi gửi, để hiện (mờ) trong tab Headers.
+    /// Tính trực tiếp từ editor, không sao chép body (gọi mỗi khung hình).
+    pub fn auto_headers(&self) -> Vec<Header> {
+        let mut out = Vec::new();
+        if self.auth == AuthMode::Bearer
+            && !self.token.trim().is_empty()
+            && !self.has_header("authorization")
+        {
+            out.push(Header::new(
+                "Authorization",
+                format!("Bearer {}", self.token.trim()),
+            ));
+        }
+        if !self.has_header("content-type") {
+            let has_body = match self.body_kind {
+                BodyKind::None => false,
+                k if k.is_raw() => !self.body.is_empty(),
+                _ => true,
+            };
+            if has_body {
+                match prepare::content_type_for(self.body_kind) {
+                    Some(ct) => out.push(Header::new("Content-Type", ct)),
+                    None if self.body_kind == BodyKind::Multipart => out.push(Header::new(
+                        "Content-Type",
+                        "multipart/form-data; boundary=…",
+                    )),
+                    None => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Có header Authorization tự đặt trong khi tab Auth đang bật (header tự đặt sẽ được dùng).
+    pub fn auth_overridden_by_header(&self) -> bool {
+        self.auth != AuthMode::None && self.has_header("authorization")
     }
 
     /// Body là JSON object/array hợp lệ và chưa đẹp thì định dạng lại. Trả về true nếu đã đổi.
@@ -263,6 +373,15 @@ pub struct Status {
     pub is_error: bool,
 }
 
+/// Ô sẽ nhận đường dẫn từ hộp thoại chọn file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickTarget {
+    /// Dòng thứ i của bảng multipart.
+    FormRow(usize),
+    /// Ô đường dẫn trong hộp thoại "Mở collection".
+    Collection,
+}
+
 /// Hộp thoại đang mở.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dialog {
@@ -288,6 +407,91 @@ pub enum Dialog {
         id: ItemId,
         label: String,
     },
+    /// Sửa môi trường trên bản nháp; bấm OK mới ghi vào collection.
+    Environments(EnvDraft),
+    /// Cài đặt app (proxy…), sửa trên bản nháp; bấm OK mới áp dụng và lưu.
+    Settings(Settings),
+}
+
+/// Popup xem/sửa một biến (mở bằng Ctrl + rê chuột lên `{{tên}}`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarPopup {
+    pub name: String,
+    /// Vị trí trên màn hình (x, y).
+    pub pos: (f32, f32),
+}
+
+/// Bản nháp của hộp thoại "Môi trường".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvDraft {
+    pub envs: Vec<Environment>,
+    /// Môi trường đang xem trong hộp thoại.
+    pub current: usize,
+    /// Môi trường đang dùng (theo vị trí, để đổi tên không mất lựa chọn).
+    pub active: Option<usize>,
+    /// Ô nhập tên môi trường mới.
+    pub new_name: String,
+}
+
+impl EnvDraft {
+    pub fn of(c: &Collection) -> Self {
+        let active = c
+            .active_env
+            .as_deref()
+            .and_then(|n| c.environments.iter().position(|e| e.name == n));
+        Self {
+            envs: c.environments.clone(),
+            current: active.unwrap_or(0),
+            active,
+            new_name: String::new(),
+        }
+    }
+
+    pub fn add(&mut self) {
+        let name = self.new_name.trim();
+        if name.is_empty() || self.envs.iter().any(|e| e.name == name) {
+            return;
+        }
+        self.envs.push(Environment::new(name));
+        self.current = self.envs.len() - 1;
+        self.new_name.clear();
+    }
+
+    pub fn remove_current(&mut self) {
+        if self.current >= self.envs.len() {
+            return;
+        }
+        let i = self.current;
+        self.envs.remove(i);
+        self.active = match self.active {
+            Some(a) if a == i => None,
+            Some(a) if a > i => Some(a - 1),
+            other => other,
+        };
+        self.current = i.min(self.envs.len().saturating_sub(1));
+    }
+
+    /// Kiểm tra và chuẩn hoá: tên trim, không trống, không trùng; bỏ biến không tên.
+    pub fn validate(&mut self) -> Result<(), String> {
+        for (i, e) in self.envs.iter_mut().enumerate() {
+            e.name = e.name.trim().to_string();
+            if e.name.is_empty() {
+                self.current = i;
+                return Err("Tên môi trường trống".into());
+            }
+            e.variables.retain(|v| !v.name.trim().is_empty());
+            for v in &mut e.variables {
+                v.name = v.name.trim().to_string();
+            }
+        }
+        for (i, e) in self.envs.iter().enumerate() {
+            if self.envs[..i].iter().any(|o| o.name == e.name) {
+                self.current = i;
+                return Err(format!("Môi trường \"{}\" bị trùng tên", e.name));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct AppState {
@@ -302,14 +506,22 @@ pub struct AppState {
     pub curl_warnings: Vec<String>,
     pub status: Option<Status>,
     pub dialog: Option<Dialog>,
+    /// Popup biến đang mở.
+    pub var_popup: Option<VarPopup>,
     /// Request đang chờ gửi đi; App lấy ra và chuyển cho worker.
     pub outbox: Vec<(u64, RequestSpec)>,
     /// Giao diện tối (mặc định sáng).
     pub dark_mode: bool,
+    /// Cài đặt app (proxy). App gửi proxy cho worker khi khác lần gửi trước.
+    pub settings: Settings,
     /// Tìm kiếm trong response body.
     pub search: Search,
     /// Tăng mỗi khi có response mới, để tìm kiếm biết phải tính lại.
     pub response_gen: u64,
+    /// Yêu cầu mở hộp thoại chọn file đang chờ App xử lý (App có egui::Context để mở và đánh thức).
+    pub pick_requests: Vec<PickTarget>,
+    /// Hộp thoại chọn file đang mở cho mục nào (chỉ mở một hộp thoại một lúc).
+    pub picking: Option<PickTarget>,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -326,10 +538,14 @@ impl AppState {
             curl_warnings: Vec::new(),
             status: None,
             dialog: None,
+            var_popup: None,
             outbox: Vec::new(),
             dark_mode: false,
+            settings: Settings::default(),
             search: Search::default(),
             response_gen: 0,
+            pick_requests: Vec::new(),
+            picking: None,
             in_flight: None,
             next_job: 1,
         }
@@ -417,7 +633,8 @@ impl AppState {
             self.curl_warnings.clear();
             // Body JSON viết liền (ví dụ từ file cũ): định dạng để dễ đọc. Chỉ đổi khoảng trắng nên
             // không đánh dấu "chưa lưu"; bản đẹp được ghi ra file ở lần lưu kế tiếp.
-            if self.editor.format_body_json()
+            if self.editor.body_kind == BodyKind::Json
+                && self.editor.format_body_json()
                 && let Some(r) = self.collection.request_mut(id)
             {
                 r.spec.body = Some(self.editor.body.clone());
@@ -426,6 +643,7 @@ impl AppState {
     }
 
     fn clear_selection(&mut self) {
+        self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
         self.response = ResponseState::None;
@@ -457,10 +675,45 @@ impl AppState {
         }
     }
 
+    // --- Chọn file -----------------------------------------------------------------------
+
+    /// Xin mở hộp thoại chọn file cho `target`. Bỏ qua nếu đang có hộp thoại khác mở.
+    pub fn request_pick(&mut self, target: PickTarget) {
+        if self.picking.is_none() {
+            self.picking = Some(target);
+            self.pick_requests.push(target);
+        }
+    }
+
+    /// Nhận kết quả hộp thoại. `None` = huỷ: không đổi gì.
+    pub fn apply_pick(&mut self, target: PickTarget, path: Option<PathBuf>) {
+        if self.picking != Some(target) {
+            return;
+        }
+        self.picking = None;
+        let Some(path) = path else { return };
+        let text = path.to_string_lossy().into_owned();
+        match target {
+            PickTarget::FormRow(i) => {
+                if let Some(row) = self.editor.form.get_mut(i) {
+                    row.value = text;
+                    row.file = true;
+                    self.commit_editor();
+                }
+            }
+            PickTarget::Collection => {
+                if let Some(Dialog::OpenCollection { path }) = &mut self.dialog {
+                    *path = text;
+                }
+            }
+        }
+    }
+
     // --- curl -------------------------------------------------------------------------
 
+    /// Lệnh curl của request đang sửa, đã thay biến của môi trường đang dùng.
     pub fn copy_as_curl(&self) -> String {
-        to_curl(&self.editor.to_spec())
+        to_curl(&self.collection.resolve(self.editor.to_spec()).0)
     }
 
     /// Đọc lệnh curl và điền vào editor (giữ tên request). Trả về false nếu không phải curl.
@@ -469,7 +722,9 @@ impl AppState {
             Ok(parsed) => {
                 let name = std::mem::take(&mut self.editor.name);
                 self.editor = Editor::from_spec(&name, &parsed.spec);
-                self.editor.format_body_json();
+                if self.editor.body_kind == BodyKind::Json {
+                    self.editor.format_body_json();
+                }
                 self.curl_warnings = parsed.warnings;
                 self.commit_editor();
                 self.info("Đã nhập lệnh curl");
@@ -504,6 +759,15 @@ impl AppState {
             self.error("Chưa nhập URL");
             return;
         }
+        // Thiếu biến vẫn gửi (giống Postman), nhưng báo để người dùng biết.
+        let (spec, missing) = self.collection.resolve(spec);
+        if !missing.is_empty() {
+            let env = self.collection.active_env.as_deref().unwrap_or("chưa chọn");
+            self.error(format!(
+                "Thiếu biến: {} (môi trường: {env})",
+                missing.join(", ")
+            ));
+        }
         let job = self.next_job;
         self.next_job += 1;
         self.in_flight = Some(job);
@@ -522,6 +786,81 @@ impl AppState {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
         };
+    }
+
+    // --- Môi trường -------------------------------------------------------------------
+
+    /// Chọn môi trường đang dùng (None = không dùng).
+    pub fn use_environment(&mut self, name: Option<&str>) {
+        if self.collection.active_env.as_deref() == name {
+            return;
+        }
+        if report(&mut self.status, self.collection.set_active_env(name)).is_some() {
+            self.dirty = true;
+            self.info(match name {
+                Some(n) => format!("Đang dùng môi trường {n}"),
+                None => "Không dùng môi trường".into(),
+            });
+        }
+    }
+
+    /// Biến tên `name` (đầu tiên, kể cả đang tắt) của môi trường đang dùng.
+    pub fn active_variable_mut(&mut self, name: &str) -> Option<&mut Variable> {
+        let env = self.collection.active_env.clone()?;
+        self.collection
+            .environment_mut(&env)
+            .ok()?
+            .variables
+            .iter_mut()
+            .find(|v| v.name == name)
+    }
+
+    /// Thêm biến rỗng `name` vào môi trường đang dùng (từ popup biến).
+    pub fn add_active_variable(&mut self, name: &str) {
+        let Some(env) = self.collection.active_env.clone() else {
+            return;
+        };
+        if let Ok(e) = self.collection.environment_mut(&env) {
+            e.set(name, "");
+            self.dirty = true;
+        }
+    }
+
+    /// Ghi bản nháp của hộp thoại Môi trường vào collection. Lỗi thì trả lại bản nháp.
+    pub fn apply_environments(&mut self, mut draft: EnvDraft) -> Result<(), EnvDraft> {
+        if let Err(e) = draft.validate() {
+            self.error(e);
+            return Err(draft);
+        }
+        let active = draft
+            .active
+            .and_then(|i| draft.envs.get(i))
+            .map(|e| e.name.clone());
+        if self.collection.environments != draft.envs || self.collection.active_env != active {
+            self.collection.environments = draft.envs;
+            self.collection.active_env = active;
+            self.dirty = true;
+            self.info("Đã cập nhật môi trường");
+        }
+        Ok(())
+    }
+
+    /// Áp dụng bản nháp hộp thoại Cài đặt. Lỗi thì trả lại bản nháp (hộp thoại còn mở).
+    /// `Ok(true)` khi có thay đổi (người gọi lưu ra file; worker nhận proxy mới ở request sau).
+    pub fn apply_settings(&mut self, draft: Settings) -> Result<bool, Settings> {
+        if let Err(e) = draft.proxy.validate() {
+            self.error(e);
+            return Err(draft);
+        }
+        let mut draft = draft;
+        draft.proxy.url = draft.proxy.url.trim().to_string();
+        draft.proxy.bypass = draft.proxy.bypass.trim().to_string();
+        if draft == self.settings {
+            return Ok(false);
+        }
+        self.settings = draft;
+        self.info("Đã lưu cài đặt");
+        Ok(true)
     }
 
     // --- Cây collection --------------------------------------------------------------
@@ -641,6 +980,8 @@ fn is_descendant(col: &Collection, ancestor: ItemId, node: ItemId) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rest_tool_core::Variable;
+
     use super::*;
 
     fn state() -> (AppState, ItemId, ItemId, ItemId) {
@@ -743,6 +1084,95 @@ mod tests {
         assert!(AppState::looks_like_curl("CURL.EXE http://x"));
         assert!(!AppState::looks_like_curl("http://curl.se"));
         assert!(!AppState::looks_like_curl("curling"));
+    }
+
+    /// Collection mẫu có môi trường Dev (base_url, token) và request dùng biến.
+    fn state_with_env() -> (AppState, ItemId) {
+        let (mut s, _, _, ping) = state();
+        let c = &mut s.collection;
+        c.add_environment("Dev").unwrap();
+        let dev = c.environment_mut("Dev").unwrap();
+        dev.set("base_url", "http://dev:1");
+        dev.set("token", "t1");
+        c.set_active_env(Some("Dev")).unwrap();
+        let spec = c.request_mut(ping).unwrap();
+        spec.spec.url = "{{base_url}}/ping".into();
+        spec.spec.auth = Some(Auth::Bearer {
+            token: "{{token}}".into(),
+        });
+        s.select(ping);
+        (s, ping)
+    }
+
+    #[test]
+    fn send_and_copy_curl_use_active_environment_without_changing_saved_request() {
+        let (mut s, ping) = state_with_env();
+        assert!(s.copy_as_curl().contains("'http://dev:1/ping'"));
+        assert!(s.copy_as_curl().contains("Bearer t1"));
+        s.send();
+        let (_, spec) = s.outbox.remove(0);
+        assert_eq!(spec.url, "http://dev:1/ping");
+        assert_eq!(s.status, None, "đủ biến thì không báo gì");
+        assert_eq!(
+            s.collection.request(ping).unwrap().spec.url,
+            "{{base_url}}/ping",
+            "request đã lưu giữ nguyên biến"
+        );
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn missing_variables_are_reported_but_request_is_still_sent() {
+        let (mut s, _) = state_with_env();
+        s.use_environment(None);
+        assert!(s.dirty, "đổi môi trường đang dùng được lưu vào file");
+        s.send();
+        assert_eq!(s.outbox.len(), 1);
+        let st = s.status.clone().unwrap();
+        assert!(st.is_error);
+        assert_eq!(
+            st.text,
+            "Thiếu biến: base_url, token (môi trường: chưa chọn)"
+        );
+    }
+
+    #[test]
+    fn environments_dialog_draft_applies_only_on_ok_and_keeps_active_on_rename() {
+        let (mut s, _) = state_with_env();
+        let mut d = EnvDraft::of(&s.collection);
+        assert_eq!((d.current, d.active), (0, Some(0)));
+        d.envs[0].name = "  Phát triển ".into();
+        d.envs[0]
+            .variables
+            .push(Variable::new("  ", "bỏ vì không tên"));
+        d.new_name = "Prod".into();
+        d.add();
+        d.add(); // tên trống sau khi thêm: không làm gì
+        assert_eq!(d.envs.len(), 2);
+        assert_eq!(d.current, 1);
+        assert!(!s.dirty, "chưa bấm OK thì collection chưa đổi");
+
+        s.apply_environments(d).unwrap();
+        assert!(s.dirty);
+        assert_eq!(s.collection.active_env.as_deref(), Some("Phát triển"));
+        assert_eq!(s.collection.environments[0].variables.len(), 2);
+        assert!(s.copy_as_curl().contains("http://dev:1/ping"));
+
+        // Tên trùng: báo lỗi, giữ hộp thoại (trả lại bản nháp), collection không đổi.
+        let mut d = EnvDraft::of(&s.collection);
+        d.envs[1].name = "Phát triển".into();
+        let back = s.apply_environments(d).unwrap_err();
+        assert_eq!(back.current, 1);
+        assert!(s.status.as_ref().unwrap().text.contains("trùng"));
+        assert_eq!(s.collection.environments[1].name, "Prod");
+
+        // Xoá môi trường đang dùng: bỏ chọn.
+        let mut d = EnvDraft::of(&s.collection);
+        d.remove_current();
+        assert_eq!((d.active, d.current), (None, 0));
+        s.apply_environments(d).unwrap();
+        assert_eq!(s.collection.active_env, None);
+        assert_eq!(s.collection.environments.len(), 1);
     }
 
     #[test]
@@ -911,6 +1341,105 @@ mod tests {
     }
 
     #[test]
+    fn curl_with_bearer_fills_auth_tab_not_headers() {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        assert!(s.import_curl("curl http://h -H 'Authorization: Bearer abc.def.ghi' -H 'X: 1'"));
+        assert_eq!(s.editor.auth, AuthMode::Bearer);
+        assert_eq!(s.editor.token, "abc.def.ghi");
+        let names: Vec<_> = s.editor.headers.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["X"],
+            "không giữ header Authorization trùng với tab Auth"
+        );
+        assert_eq!(
+            s.collection.request(list).unwrap().spec.auth,
+            Some(Auth::Bearer {
+                token: "abc.def.ghi".into()
+            })
+        );
+        // Copy as cURL vẫn gửi đúng token.
+        assert!(
+            s.copy_as_curl()
+                .contains("-H 'Authorization: Bearer abc.def.ghi'")
+        );
+    }
+
+    #[test]
+    fn editor_round_trips_auth_kind_and_form() {
+        let spec = RequestSpec {
+            method: "POST".into(),
+            url: "http://h".into(),
+            auth: Some(Auth::Bearer { token: "t".into() }),
+            body_kind: Some(BodyKind::Multipart),
+            form: vec![
+                FormField::text("a", "1"),
+                FormField {
+                    enabled: false,
+                    ..FormField::file("f", "C:/a.png")
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(Editor::from_spec("x", &spec).to_spec(), spec);
+    }
+
+    #[test]
+    fn old_files_without_body_kind_show_inferred_kind() {
+        let mut spec = RequestSpec::get("http://h");
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::None);
+        spec.body = Some(r#"{"a":1}"#.into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Json);
+        spec.body = Some("<a/>".into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Xml);
+        spec.body = Some("chữ".into());
+        assert_eq!(Editor::from_spec("x", &spec).body_kind, BodyKind::Text);
+    }
+
+    #[test]
+    fn auto_headers_follow_kind_and_yield_to_user_headers() {
+        let mut e = Editor {
+            body: "x".into(),
+            ..Default::default()
+        };
+        let ct = |e: &Editor| {
+            e.auto_headers()
+                .into_iter()
+                .find(|h| h.name == "Content-Type")
+                .map(|h| h.value)
+        };
+        assert_eq!(ct(&e), None, "kiểu Không có thì không có Content-Type");
+        e.body_kind = BodyKind::Json;
+        assert_eq!(ct(&e).as_deref(), Some("application/json"));
+        e.body_kind = BodyKind::Xml;
+        assert_eq!(ct(&e).as_deref(), Some("application/xml"));
+        e.body_kind = BodyKind::Text;
+        assert_eq!(ct(&e).as_deref(), Some("text/plain; charset=utf-8"));
+        e.body_kind = BodyKind::Form;
+        assert_eq!(ct(&e).as_deref(), Some("application/x-www-form-urlencoded"));
+        e.body_kind = BodyKind::Multipart;
+        assert!(ct(&e).unwrap().starts_with("multipart/form-data"));
+        e.headers.push(HeaderRow {
+            enabled: true,
+            name: "content-type".into(),
+            value: "application/vnd.x".into(),
+        });
+        assert_eq!(ct(&e), None, "header tự đặt thắng");
+
+        e.auth = AuthMode::Bearer;
+        e.token = "t".into();
+        assert!(!e.auth_overridden_by_header());
+        e.headers.push(HeaderRow {
+            enabled: true,
+            name: "Authorization".into(),
+            value: "Basic x".into(),
+        });
+        assert!(e.auth_overridden_by_header());
+        assert!(e.auto_headers().is_empty());
+    }
+
+    #[test]
     fn import_curl_formats_json_body_but_not_form_body() {
         let (mut s, _, list, _) = state();
         s.select(list);
@@ -928,5 +1457,156 @@ mod tests {
         let id = s.selected.unwrap();
         assert_eq!(s.collection.path_of(id).unwrap(), ["Users", "Mới"]);
         assert!(s.dirty);
+    }
+
+    fn multipart_state() -> (AppState, ItemId) {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        s.editor.body_kind = BodyKind::Multipart;
+        s.editor.form = vec![
+            FormRow {
+                enabled: true,
+                name: "note".into(),
+                value: "hi".into(),
+                file: false,
+            },
+            FormRow {
+                enabled: true,
+                name: "avatar".into(),
+                value: String::new(),
+                file: true,
+            },
+        ];
+        s.commit_editor();
+        s.dirty = false;
+        (s, list)
+    }
+
+    #[test]
+    fn picked_file_fills_form_row_and_commits() {
+        let (mut s, list) = multipart_state();
+        s.request_pick(PickTarget::FormRow(1));
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        s.apply_pick(
+            PickTarget::FormRow(1),
+            Some(PathBuf::from("C:\\ảnh đại diện.png")),
+        );
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form[1].value, "C:\\ảnh đại diện.png");
+        assert!(s.editor.form[1].file);
+        assert!(s.dirty);
+        let spec = &s.collection.request(list).unwrap().spec;
+        assert!(spec.form[1].file);
+        assert_eq!(spec.form[1].value, "C:\\ảnh đại diện.png");
+    }
+
+    #[test]
+    fn picking_turns_text_row_into_file_row() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(0));
+        s.apply_pick(PickTarget::FormRow(0), Some(PathBuf::from("/tmp/a.txt")));
+        assert!(s.editor.form[0].file);
+        assert_eq!(s.editor.form[0].value, "/tmp/a.txt");
+    }
+
+    #[test]
+    fn cancelled_pick_changes_nothing() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(0));
+        s.apply_pick(PickTarget::FormRow(0), None);
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form[0].value, "hi");
+        assert!(!s.editor.form[0].file);
+        assert!(!s.dirty);
+    }
+
+    #[test]
+    fn only_one_dialog_at_a_time_and_stale_results_ignored() {
+        let (mut s, _) = multipart_state();
+        s.request_pick(PickTarget::FormRow(1));
+        s.request_pick(PickTarget::FormRow(0)); // đang mở hộp thoại: bỏ qua
+        assert_eq!(s.pick_requests, [PickTarget::FormRow(1)]);
+
+        // Kết quả không khớp hộp thoại đang mở: bỏ qua.
+        s.apply_pick(PickTarget::FormRow(0), Some(PathBuf::from("x")));
+        assert_eq!(s.editor.form[0].value, "hi");
+        assert_eq!(s.picking, Some(PickTarget::FormRow(1)));
+
+        // Dòng đã bị xoá trong lúc chọn: không panic, không đổi gì.
+        s.editor.form.truncate(1);
+        s.apply_pick(PickTarget::FormRow(1), Some(PathBuf::from("y")));
+        assert_eq!(s.picking, None);
+        assert_eq!(s.editor.form.len(), 1);
+    }
+
+    #[test]
+    fn picked_collection_path_goes_into_open_dialog() {
+        let (mut s, ..) = state();
+        s.dialog = Some(Dialog::OpenCollection {
+            path: "cu.json".into(),
+        });
+        s.request_pick(PickTarget::Collection);
+        s.apply_pick(
+            PickTarget::Collection,
+            Some(PathBuf::from("D:\\bộ sưu tập.json")),
+        );
+        assert!(matches!(
+            &s.dialog,
+            Some(Dialog::OpenCollection { path }) if path == "D:\\bộ sưu tập.json"
+        ));
+
+        // Hộp thoại "Mở collection" đã đóng: kết quả bị bỏ qua.
+        s.dialog = None;
+        s.request_pick(PickTarget::Collection);
+        s.apply_pick(PickTarget::Collection, Some(PathBuf::from("z.json")));
+        assert!(s.dialog.is_none());
+    }
+
+    #[test]
+    fn apply_settings_validates_trims_and_reports_change() {
+        use rest_tool_core::{ProxyMode, ProxySettings};
+        let mut s = AppState::new(PathBuf::from("x.json"), Collection::new("c"));
+        assert_eq!(
+            s.settings.proxy.mode,
+            ProxyMode::Auto,
+            "mặc định tự phát hiện"
+        );
+
+        // Custom thiếu địa chỉ: từ chối, giữ nguyên cài đặt cũ.
+        let bad = Settings {
+            proxy: ProxySettings::custom("  "),
+        };
+        assert_eq!(s.apply_settings(bad.clone()), Err(bad));
+        assert_eq!(s.settings.proxy.mode, ProxyMode::Auto);
+
+        let mut good = Settings {
+            proxy: ProxySettings::custom(" http://p:8080 "),
+        };
+        good.proxy.bypass = " localhost ".into();
+        assert_eq!(s.apply_settings(good), Ok(true));
+        assert_eq!(s.settings.proxy.url, "http://p:8080");
+        assert_eq!(s.settings.proxy.bypass, "localhost");
+        assert_eq!(s.apply_settings(s.settings.clone()), Ok(false));
+
+        assert_eq!(
+            s.apply_settings(Settings {
+                proxy: ProxySettings::off()
+            }),
+            Ok(true)
+        );
+        assert_eq!(s.settings.proxy.mode, ProxyMode::Off);
+    }
+
+    #[test]
+    fn settings_file_roundtrip_and_tolerates_bad_json() {
+        use rest_tool_core::ProxySettings;
+        let s = Settings {
+            proxy: ProxySettings::custom("http://p:8080"),
+        };
+        assert_eq!(Settings::parse(&s.to_json()), s);
+        assert_eq!(Settings::parse("không phải json"), Settings::default());
+        assert_eq!(Settings::parse("{}"), Settings::default());
     }
 }

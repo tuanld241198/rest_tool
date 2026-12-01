@@ -6,6 +6,34 @@
 - Nhánh: `claude/20261201-json-dep-mau-key` (tách từ `origin/dev`)
 - Kết quả verify: **PASS** (`scripts/verify.ps1` đầy đủ, gồm bench CLI và GUI)
 
+## Phân tích CodeGraph (bổ sung sau, 2026-12-01)
+
+**Bước này bị bỏ qua lúc bắt đầu task**, sai quy trình. Đã chạy bổ sung trên code của nhánh, so với
+gốc `31528ed`, trước khi người dùng review.
+
+- `codegraph-sync.ps1`: **đã sync** (17 file, 4.163 dòng thay đổi kể từ lần sync trước). Index: 23 file,
+  491 node.
+- File sửa: `crates/app/src/{json.rs (mới), state.rs, ui.rs, theme.rs, main.rs}`, `crates/app/Cargo.toml`.
+
+| Symbol đã sửa | Ảnh hưởng (CodeGraph) | Kiểm tra lại |
+|---|---|---|
+| `ResponseView` / `from_data` (bỏ `serde_json::Value`, thêm `is_json`) | 9 symbol: `receive`, `App::logic`, các test `huge_body_is_truncated_for_display`, `send_queues_one_job_...`, `ctrl_f_searches_response_body`, `every_screen_state_renders_without_panic` | Đều là test hiện có và vẫn pass; thêm `response_json_keeps_server_key_order` |
+| `AppState::select` (thêm định dạng body) | 15 caller: `sidebar` (bấm request), `main` (`RT_GUI_SELECT_PATH`), `new_request`, các test | `new_request` tạo body rỗng nên định dạng không làm gì; thêm `selecting_request_with_compact_json_body_formats_it` (không bật "chưa lưu") |
+| `Editor::format_body_json` (mới) | 4 caller: `editor` (ui.rs, 2 chỗ: nút và dán/rời ô), `import_curl`, `select` | Mỗi caller có test: `pasting_json_into_body_formats_it`, `typing_json_is_formatted_only_after_leaving_the_field`, `import_curl_formats_json_body_but_not_form_body`, test `select` ở trên |
+| `import_curl` | 8 symbol, gồm `pasting_curl_into_focused_url_field_imports_it` | Test này **fail** sau khi đổi (body giờ đã định dạng). Đã cập nhật kỳ vọng đúng với hành vi mới |
+| `response_panel`, `editor` (ui.rs) | 5 symbol mỗi hàm (`draw` và các test vẽ UI) | `every_screen_state_renders_without_panic`, `code_job_colors_json_keys_and_keeps_search_marks`, ảnh chụp thật |
+
+Hạn chế của CodeGraph phát hiện được khi làm:
+
+- `codegraph affected` chỉ liệt kê test trong `crates/*/tests/`, **bỏ sót test viết trong `src`**
+  (`#[cfg(test)] mod tests`). Toàn bộ test của crate `app` thuộc loại này, nên khi sửa `app` phải chạy
+  `cargo test -p rest-tool`, không dựa vào `affected`.
+- `impact` tra theo tên nên lẫn các symbol trùng tên (`Editor` với hàm `editor`), ra 45 symbol trải
+  sang cả `core/http.rs` và `testkit`. Cần xem chi tiết bằng `callers` để lọc.
+
+Quyết định rút ra: không có caller nào ngoài những chỗ đã kiểm tra. Không cần sửa thêm code; giữ
+nguyên thay đổi hiện tại.
+
 ## Đã làm
 
 - `crates/app/src/json.rs` (mới):
@@ -73,6 +101,12 @@ sách token; định dạng thay body bằng bản đẹp (không giữ hai bả
   nhưng nếu server so sánh từng byte (ví dụ kiểm tra chữ ký HMAC của body) thì cần lưu ý.
 - Nhánh này tách từ `origin/dev` trước khi PR quy trình được merge, nên skill `/tao-pr` và hook chặn
   `dev` chưa có trên nhánh này. Các bước của quy trình được làm tay.
+
+## Gợi ý mô tả PR
+
+Tiêu đề: `Tự định dạng JSON trong body request, tô màu JSON trong response`. Phần mô tả có thể chép
+các mục "Đã làm", "Sửa lỗi phát hiện được trong lúc làm", "Test", "Số đo" và "Rủi ro / còn lại" ở trên.
+Tạo PR: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-json-dep-mau-key?expand=1
 
 ## Biến môi trường mới (chụp màn hình tự động)
 

@@ -1,31 +1,37 @@
 # Đang làm
 
 - Task: (không có)
-- Nhánh: (chưa có)
+- Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-01 01:05
+- Cập nhật: YYYY-MM-DD HH:MM
+- Gốc: main @ <commit>
 
 ## Mục tiêu
 
+(1–2 câu: xong thì cái gì đúng.)
+
 ## Kế hoạch
+
+- [ ] 1. … — điều kiện xong: …
+- [ ] 2. …
 
 ## Bước tiếp theo
 
-Chờ người dùng review 2 PR vào dev:
-1. claude/quy-trinh-branch-pr — quy trình nhánh + PR (form tạo PR đã hiện, chưa rõ đã Submit chưa).
-2. claude/20261201-json-dep-mau-key — tự định dạng JSON body + tô màu JSON.
-Yêu cầu mới: nhánh mới từ origin/dev (git fetch; git switch -c claude/<ngày>-<tên> origin/dev).
+(MỘT hành động cụ thể: lệnh cần chạy hoặc file:dòng cần sửa. Đủ để làm tiếp mà không đọc gì thêm.)
+
+## Phân tích CodeGraph
+
+(sync/bỏ qua + số file/dòng; lệnh đã chạy; symbol bị ảnh hưởng; test bị ảnh hưởng; quyết định rút ra.
+Hoặc: "không đụng code Rust".)
 
 ## Quyết định đã chốt
 
-- Mỗi yêu cầu một nhánh claude/... từ origin/dev, xong mở PR vào dev, không tự merge.
-- JSON: tự viết tokenize/pretty (giữ thứ tự key, số); không dùng serde_json::Value để hiển thị.
-- Trước khi commit: xem git status, chỉ add file của task.
+(Những gì không cần xem lại hay hỏi lại khi tiếp tục.)
+
+## File đã đụng
 
 ## Verify gần nhất
 
-claude/20261201-json-dep-mau-key: full PASS 91 test.
-
 ## Chờ người dùng
 
-Review/merge các PR; bật branch protection cho dev/master trên GitHub.
+Tạo PR cho nhánh claude/20261201-cai-dat-proxy: https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261201-cai-dat-proxy?expand=1

@@ -6,6 +6,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use crate::error::Error;
 use crate::model::{FormField, Header, RequestSpec, ResponseData};
 use crate::prepare::{self, Payload};
+use crate::proxy::{ProxyMode, ProxySettings};
 
 /// Dựng body multipart. Phần file được đọc hết vào RAM lúc gửi.
 fn multipart_form(fields: Vec<FormField>) -> Result<reqwest::multipart::Form, Error> {
@@ -40,11 +41,31 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
+    /// Client với proxy tự phát hiện (`ProxyMode::Auto`).
     pub fn new() -> Result<Self, Error> {
-        let inner = reqwest::Client::builder()
-            .user_agent(concat!("rest_tool/", env!("CARGO_PKG_VERSION")))
-            .build()?;
-        Ok(Self { inner })
+        Self::with_proxy(&ProxySettings::default())
+    }
+
+    /// Client theo cấu hình proxy. Đổi proxy thì tạo client mới (reqwest cố định proxy lúc build).
+    pub fn with_proxy(proxy: &ProxySettings) -> Result<Self, Error> {
+        let mut builder =
+            reqwest::Client::builder().user_agent(concat!("rest_tool/", env!("CARGO_PKG_VERSION")));
+        builder = match proxy.mode {
+            // Mặc định của reqwest: đọc biến môi trường (+ cấu hình hệ thống nếu bật feature).
+            ProxyMode::Auto => builder,
+            ProxyMode::Off => builder.no_proxy(),
+            ProxyMode::Custom => {
+                proxy.validate().map_err(Error::Proxy)?;
+                let p = reqwest::Proxy::all(proxy.normalized_url())
+                    .map_err(|e| Error::Proxy(e.to_string()))?
+                    .no_proxy(reqwest::NoProxy::from_string(&proxy.bypass));
+                // `proxy()` tắt luôn proxy tự phát hiện: chỉ dùng đúng proxy này.
+                builder.proxy(p)
+            }
+        };
+        Ok(Self {
+            inner: builder.build()?,
+        })
     }
 
     pub async fn execute(&self, spec: &RequestSpec) -> Result<ResponseData, Error> {

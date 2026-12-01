@@ -7,6 +7,8 @@ use rest_tool_core::{
     RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
 };
 
+pub use crate::config::Settings;
+
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
 pub const MAX_BODY_DISPLAY: usize = 512 * 1024;
 /// Chỉ format đẹp JSON khi body nhỏ hơn mức này (parse JSON tốn RAM tạm thời).
@@ -407,6 +409,8 @@ pub enum Dialog {
     },
     /// Sửa môi trường trên bản nháp; bấm OK mới ghi vào collection.
     Environments(EnvDraft),
+    /// Cài đặt app (proxy…), sửa trên bản nháp; bấm OK mới áp dụng và lưu.
+    Settings(Settings),
 }
 
 /// Popup xem/sửa một biến (mở bằng Ctrl + rê chuột lên `{{tên}}`).
@@ -508,6 +512,8 @@ pub struct AppState {
     pub outbox: Vec<(u64, RequestSpec)>,
     /// Giao diện tối (mặc định sáng).
     pub dark_mode: bool,
+    /// Cài đặt app (proxy). App gửi proxy cho worker khi khác lần gửi trước.
+    pub settings: Settings,
     /// Tìm kiếm trong response body.
     pub search: Search,
     /// Tăng mỗi khi có response mới, để tìm kiếm biết phải tính lại.
@@ -535,6 +541,7 @@ impl AppState {
             var_popup: None,
             outbox: Vec::new(),
             dark_mode: false,
+            settings: Settings::default(),
             search: Search::default(),
             response_gen: 0,
             pick_requests: Vec::new(),
@@ -836,6 +843,24 @@ impl AppState {
             self.info("Đã cập nhật môi trường");
         }
         Ok(())
+    }
+
+    /// Áp dụng bản nháp hộp thoại Cài đặt. Lỗi thì trả lại bản nháp (hộp thoại còn mở).
+    /// `Ok(true)` khi có thay đổi (người gọi lưu ra file; worker nhận proxy mới ở request sau).
+    pub fn apply_settings(&mut self, draft: Settings) -> Result<bool, Settings> {
+        if let Err(e) = draft.proxy.validate() {
+            self.error(e);
+            return Err(draft);
+        }
+        let mut draft = draft;
+        draft.proxy.url = draft.proxy.url.trim().to_string();
+        draft.proxy.bypass = draft.proxy.bypass.trim().to_string();
+        if draft == self.settings {
+            return Ok(false);
+        }
+        self.settings = draft;
+        self.info("Đã lưu cài đặt");
+        Ok(true)
     }
 
     // --- Cây collection --------------------------------------------------------------
@@ -1537,5 +1562,51 @@ mod tests {
         s.request_pick(PickTarget::Collection);
         s.apply_pick(PickTarget::Collection, Some(PathBuf::from("z.json")));
         assert!(s.dialog.is_none());
+    }
+
+    #[test]
+    fn apply_settings_validates_trims_and_reports_change() {
+        use rest_tool_core::{ProxyMode, ProxySettings};
+        let mut s = AppState::new(PathBuf::from("x.json"), Collection::new("c"));
+        assert_eq!(
+            s.settings.proxy.mode,
+            ProxyMode::Auto,
+            "mặc định tự phát hiện"
+        );
+
+        // Custom thiếu địa chỉ: từ chối, giữ nguyên cài đặt cũ.
+        let bad = Settings {
+            proxy: ProxySettings::custom("  "),
+        };
+        assert_eq!(s.apply_settings(bad.clone()), Err(bad));
+        assert_eq!(s.settings.proxy.mode, ProxyMode::Auto);
+
+        let mut good = Settings {
+            proxy: ProxySettings::custom(" http://p:8080 "),
+        };
+        good.proxy.bypass = " localhost ".into();
+        assert_eq!(s.apply_settings(good), Ok(true));
+        assert_eq!(s.settings.proxy.url, "http://p:8080");
+        assert_eq!(s.settings.proxy.bypass, "localhost");
+        assert_eq!(s.apply_settings(s.settings.clone()), Ok(false));
+
+        assert_eq!(
+            s.apply_settings(Settings {
+                proxy: ProxySettings::off()
+            }),
+            Ok(true)
+        );
+        assert_eq!(s.settings.proxy.mode, ProxyMode::Off);
+    }
+
+    #[test]
+    fn settings_file_roundtrip_and_tolerates_bad_json() {
+        use rest_tool_core::ProxySettings;
+        let s = Settings {
+            proxy: ProxySettings::custom("http://p:8080"),
+        };
+        assert_eq!(Settings::parse(&s.to_json()), s);
+        assert_eq!(Settings::parse("không phải json"), Settings::default());
+        assert_eq!(Settings::parse("{}"), Settings::default());
     }
 }

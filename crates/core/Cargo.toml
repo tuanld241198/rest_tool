@@ -11,6 +11,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
 
+[features]
+# Chế độ proxy Auto đọc thêm cấu hình proxy của hệ điều hành (Windows registry, macOS).
+# Chỉ GUI bật; CLI giữ như curl: chỉ đọc biến môi trường, binary không thêm crate.
+system-proxy = ["reqwest/system-proxy"]
+
 [dev-dependencies]
 serde_json = "1.0.154"
 testkit = { path = "../testkit" }

@@ -6,6 +6,7 @@
 | [resume-work](resume-work/SKILL.md) | `/resume-work` | Làm tiếp việc dở dang với ít token nhất |
 | [bat-dau](bat-dau/SKILL.md) | `/bat-dau` | Bắt đầu yêu cầu: pull dev, tạo nhánh riêng, tra CodeGraph (bắt buộc) |
 | [ket-thuc](ket-thuc/SKILL.md) | `/ket-thuc` | Kết thúc yêu cầu: verify, report, commit, push nhánh; người dùng tự tạo PR (bắt buộc) |
+| [release](release/SKILL.md) | `/release` | Pull master, tạo nhánh `release_<version>`, verify, build bản cài Inno Setup, push nhánh |
 
 Mỗi skill là một thư mục con có file `SKILL.md`:
 

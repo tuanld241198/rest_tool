@@ -495,8 +495,18 @@ fn with_socketio() -> Collection {
                 namespace: "/admin".into(),
                 auth: "{\"token\": \"<bí mật>\"}".into(),
                 event: "gửi tin".into(),
-                message: "{\n  \"b\": 1,\n  \"a\": \"&\"\n}".into(),
+                args: vec![
+                    rest_tool_core::SioArg::json("{\n  \"b\": 1,\n  \"a\": \"&\"\n}"),
+                    rest_tool_core::SioArg::text("<chữ> & \"nháy\""),
+                ],
                 ack: true,
+                listen: vec![
+                    rest_tool_core::SioListen::new("tin mới"),
+                    rest_tool_core::SioListen {
+                        name: "tắt".into(),
+                        enabled: false,
+                    },
+                ],
             })),
             ..Default::default()
         },
@@ -525,6 +535,16 @@ fn socketio_requests_round_trip_json_and_xml() {
     let xml = exchange::export(&c, Format::Xml).unwrap().text;
     assert!(xml.contains("<socketio ack=\"true\">"), "{xml}");
     assert!(xml.contains("<namespace>/admin</namespace>"), "{xml}");
+    assert!(xml.contains("<arg type=\"json\">"), "{xml}");
+    assert!(
+        xml.contains("<listen enabled=\"false\">tắt</listen>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<arg type=\"json\">"), "{xml}");
+    assert!(
+        xml.contains("<listen enabled=\"false\">tắt</listen>"),
+        "{xml}"
+    );
 }
 
 #[test]

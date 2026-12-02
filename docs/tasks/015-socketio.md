@@ -10,11 +10,11 @@ Người dùng yêu cầu (2026-12-02): kết nối và giao tiếp qua Socket.I
   frame text/binary/ping/pong/close, ghép frame phân mảnh, mask phía client.
 - Một kết nối một namespace. Kết nối: URL (`http(s)://` hoặc `ws(s)://`), path (mặc định
   `/socket.io`), namespace (mặc định `/`), payload auth JSON, header + Bearer của request.
-- Emit một event với một tham số (text JSON hợp lệ → gửi JSON, còn lại → chuỗi), tuỳ chọn chờ ack.
+- Emit một event với nhiều tham số (Arg 1..N, mỗi Arg kiểu Text → chuỗi hoặc JSON → phải hợp lệ), tuỳ chọn chờ ack.
 - Nhận: event của server, ack, connect_error, disconnect; trả lời ping của Engine.IO.
 - Không hỗ trợ (báo trong log): packet binary (45/46), nhiều namespace một lúc.
 - GUI: method `SOCKET.IO` trong danh sách method; nút Kết nối/Ngắt; tab Socket.IO (path, namespace,
-  auth, event, message, ack); khung log (nhận/gửi, thời gian), số dòng có giới hạn.
+  auth, event, args, ack, danh sách event lắng nghe); giao diện kiểu Postman (015b): tab Message/Settings/Events, khung Response có trạng thái, tìm, lọc gửi/nhận, giờ, mở rộng từng Arg; số dòng có giới hạn.
 - Lưu vào collection: trường `socketio` của request (không ghi ra khi rỗng; file cũ vẫn đọc được).
 
 ## Tiêu chí chấp nhận
@@ -30,3 +30,4 @@ Người dùng yêu cầu (2026-12-02): kết nối và giao tiếp qua Socket.I
 8. GUI: chọn method SOCKET.IO hiện nút Kết nối và tab Socket.IO; kết quả từ worker hiện trong log;
    chọn request khác thì ngắt; log bị giới hạn số dòng.
 9. Không thêm crate vào binary `rt`/GUI; binary và RAM trong ngân sách.
+10. Giao diện kiểu Postman (015b): nhiều Arg Text/JSON (JSON sai không gửi), Events lắng nghe, lọc/tìm log.

@@ -8,7 +8,10 @@ use eframe::egui::{
     Sense, TextEdit, Ui, vec2,
 };
 use rest_tool_core::exchange::Format;
-use rest_tool_core::{BodyKind, Item, ItemId, ProxyMode, ProxySettings, Variable};
+use rest_tool_core::{
+    BodyKind, Item, ItemId, ProxyMode, ProxySettings, SioArg, SioArgKind, SioListen, SocketIoSpec,
+    Variable,
+};
 
 use crate::vars::VarHit;
 
@@ -16,7 +19,7 @@ use crate::config;
 use crate::file_dialog;
 use crate::state::{
     AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
-    PickTarget, ResponseState, Search, SioDir, SioOut, SioState,
+    PickTarget, ResponseState, Search, SioDir, SioFilter, SioOut,
 };
 use crate::theme::{self, Palette};
 use crate::trim::{self, Trimmer};
@@ -670,7 +673,10 @@ enum EditorTab {
     #[default]
     Headers,
     Body,
+    /// Socket.IO: tab Message.
     SocketIo,
+    SioSettings,
+    SioEvents,
 }
 
 const URL_ID: &str = "url-input";
@@ -833,7 +839,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     }
     ui.add_space(6.0);
 
-    // Socket.IO nhớ tab riêng (mặc định tab Socket.IO); không có tab Body.
+    // Socket.IO nhớ tab riêng, thứ tự như Postman: Message, Headers, Auth, Settings, Events.
     let sio = s.editor.is_socketio();
     let tab_id = Id::unique(if sio { SIO_TAB_ID } else { "editor-tab" });
     let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or(if sio {
@@ -841,18 +847,33 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     } else {
         EditorTab::Headers
     });
+    let auth_label = match s.editor.auth {
+        AuthMode::None => "Auth".to_string(),
+        AuthMode::Bearer => "Auth (Bearer)".to_string(),
+    };
+    let n = s.editor.headers.len();
     ui.horizontal(|ui| {
         if sio {
-            ui.selectable_value(&mut tab, EditorTab::SocketIo, "Socket.IO");
-        }
-        let auth_label = match s.editor.auth {
-            AuthMode::None => "Auth".to_string(),
-            AuthMode::Bearer => "Auth (Bearer)".to_string(),
-        };
-        ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
-        let n = s.editor.headers.len();
-        ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
-        if !sio {
+            let args = s.editor.sio.args.len();
+            let msg = if args > 0 {
+                format!("Message ({args})")
+            } else {
+                "Message".into()
+            };
+            ui.selectable_value(&mut tab, EditorTab::SocketIo, msg);
+            ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
+            ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
+            ui.selectable_value(&mut tab, EditorTab::SioSettings, "Settings");
+            let ev = s.editor.sio.listen.len();
+            let ev = if ev > 0 {
+                format!("Events ({ev})")
+            } else {
+                "Events".into()
+            };
+            ui.selectable_value(&mut tab, EditorTab::SioEvents, ev);
+        } else {
+            ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
+            ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
             ui.selectable_value(
                 &mut tab,
                 EditorTab::Body,
@@ -880,10 +901,12 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick, &mut vc);
         }
         EditorTab::SocketIo => {
-            let (c, emit) = socketio_editor(ui, &mut s.editor, &s.sio, &p, &mut vc);
+            let (c, emit) = sio_message_tab(ui, &mut s.editor.sio, s.sio.connected, &p, &mut vc);
             changed |= c;
             emit_now = emit;
         }
+        EditorTab::SioSettings => changed |= sio_settings_tab(ui, &mut s.editor, &p, &mut vc),
+        EditorTab::SioEvents => changed |= sio_events_tab(ui, &mut s.editor.sio, &p, &mut vc),
     }
     let hit = vc.hit;
 
@@ -900,49 +923,207 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     crate::vars::open_popup(s, hit);
 }
 
-/// Tab Socket.IO: cấu hình kết nối (path, namespace, auth) và soạn event để emit.
-/// Trả về (đã sửa, bấm Emit).
-fn socketio_editor(
+/// Tab Message (như Postman): tên event, Ack, nút Send; các Arg (Text/JSON) để gửi kèm.
+/// Trả về (đã sửa, bấm Send).
+fn sio_message_tab(
     ui: &mut Ui,
-    e: &mut Editor,
-    sio: &SioState,
+    io: &mut SocketIoSpec,
+    connected: bool,
     p: &Palette,
     vc: &mut VarCtx,
 ) -> (bool, bool) {
     let mut changed = false;
-    let mut emit = false;
-    let io = &mut e.sio;
-    egui::Grid::new("sio-grid")
+    let mut send = false;
+    // Hàng Event + Ack + Send đặt trên cùng để luôn thấy dù khung soạn thấp.
+    ui.horizontal(|ui| {
+        ui.label("Event");
+        changed |= single(ui, vc, &mut io.event, "message", 220.0).changed();
+        changed |= ui
+            .checkbox(&mut io.ack, "Ack")
+            .on_hover_text("Chờ server trả lời qua callback (ack)")
+            .changed();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let can = connected && !io.event.trim().is_empty();
+            let btn = egui::Button::new(RichText::new("Send").strong().color(p.accent_text))
+                .fill(p.accent)
+                .min_size(vec2(72.0, 28.0));
+            if ui
+                .add_enabled(can, btn)
+                .on_hover_text("Ctrl+Enter")
+                .on_disabled_hover_text(if connected {
+                    "Nhập tên event"
+                } else {
+                    "Kết nối trước"
+                })
+                .clicked()
+            {
+                send = true;
+            }
+        });
+    });
+    ui.add_space(4.0);
+    let sel_id = Id::unique("sio-arg");
+    let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or(0);
+    if sel >= io.args.len() {
+        sel = io.args.len().saturating_sub(1);
+    }
+
+    // Hàng Arg 1, Arg 2... và nút thêm; bên phải: kiểu của Arg đang chọn, định dạng, xoá.
+    ui.horizontal(|ui| {
+        for i in 0..io.args.len() {
+            ui.selectable_value(&mut sel, i, format!("Arg {}", i + 1));
+        }
+        if ui
+            .button("+ Arg")
+            .on_hover_text("Thêm tham số cho event")
+            .clicked()
+        {
+            io.args.push(SioArg::default());
+            sel = io.args.len() - 1;
+            changed = true;
+        }
+        if let Some(arg) = io.args.get_mut(sel) {
+            let mut remove = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Xoá Arg").clicked() {
+                    remove = true;
+                }
+                if arg.kind == SioArgKind::Json
+                    && ui
+                        .add_enabled(
+                            crate::json::is_valid(&arg.value),
+                            egui::Button::new("Định dạng"),
+                        )
+                        .clicked()
+                    && let Some(pretty) = crate::json::pretty(&arg.value)
+                {
+                    arg.value = pretty;
+                    changed = true;
+                }
+                ComboBox::from_id_salt("sio-arg-kind")
+                    .selected_text(sio_kind_label(arg.kind))
+                    .width(70.0)
+                    .show_ui(ui, |ui| {
+                        for k in [SioArgKind::Text, SioArgKind::Json] {
+                            changed |= ui
+                                .selectable_value(&mut arg.kind, k, sio_kind_label(k))
+                                .changed();
+                        }
+                    });
+            });
+            if remove {
+                io.args.remove(sel);
+                sel = sel.saturating_sub(1);
+                changed = true;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(sel_id, sel));
+
+    let editor_h = (ui.available_height() - 20.0).max(60.0);
+    match io.args.get_mut(sel) {
+        Some(arg) => {
+            let json = arg.kind == SioArgKind::Json;
+            let hint = if json {
+                r#"{"text": "xin chào"}"#
+            } else {
+                "Nội dung gửi như chuỗi"
+            };
+            let field = crate::vars::Field {
+                id: Some(Id::unique("sio-arg-value")),
+                rows: 6,
+                mono: true,
+                ..crate::vars::Field::line(hint, f32::INFINITY)
+            };
+            ScrollArea::vertical()
+                .id_salt("sio-arg-scroll")
+                .max_height(editor_h)
+                .show(ui, |ui| {
+                    changed |= crate::vars::show(ui, &mut arg.value, field, vc.vars, &mut vc.hit)
+                        .changed();
+                });
+            if json
+                && !arg.value.trim().is_empty()
+                && !arg.value.contains("{{")
+                && !crate::json::is_valid(&arg.value)
+            {
+                ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
+            }
+        }
+        None => {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Event không có tham số. Bấm \"+ Arg\" để thêm (Text hoặc JSON).")
+                    .color(p.weak),
+            );
+            ui.add_space(6.0);
+        }
+    }
+
+    (changed, send)
+}
+
+fn sio_kind_label(k: SioArgKind) -> &'static str {
+    match k {
+        SioArgKind::Text => "Text",
+        SioArgKind::Json => "JSON",
+    }
+}
+
+/// Tab Settings: phiên bản client, path, namespace, thời gian chờ, auth payload.
+fn sio_settings_tab(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) -> bool {
+    let mut changed = false;
+    egui::Grid::new("sio-settings")
         .num_columns(2)
-        .spacing(vec2(10.0, 6.0))
+        .spacing(vec2(12.0, 8.0))
         .show(ui, |ui| {
-            ui.label("Path");
-            changed |= single(ui, vc, &mut io.path, "/socket.io", 220.0).changed();
+            ui.label("Client version");
+            ui.label(RichText::new("v4 (Engine.IO 4, WebSocket)").color(p.weak));
+            ui.end_row();
+            ui.label("Handshake path");
+            changed |= single(ui, vc, &mut e.sio.path, "/socket.io", 240.0).changed();
             ui.end_row();
             ui.label("Namespace");
             changed |= single(
                 ui,
                 vc,
-                &mut io.namespace,
-                "/  (hoặc lấy từ path của URL)",
-                220.0,
+                &mut e.sio.namespace,
+                "/  (hoặc path của URL)",
+                240.0,
             )
             .changed();
             ui.end_row();
+            ui.label("Handshake timeout");
+            ui.horizontal(|ui| {
+                let mut ms = e.timeout_ms.unwrap_or(10_000);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut ms)
+                            .range(500..=600_000)
+                            .speed(100),
+                    )
+                    .changed()
+                {
+                    e.timeout_ms = Some(ms);
+                    changed = true;
+                }
+                ui.label(RichText::new("ms").color(p.weak));
+            });
+            ui.end_row();
         });
-    ui.add_space(4.0);
-    ui.label("Auth (JSON object, gửi khi vào namespace)");
+    ui.add_space(6.0);
+    ui.label("Auth payload (JSON object, gửi khi vào namespace)");
     let auth = crate::vars::Field {
         id: Some(Id::unique("sio-auth")),
-        rows: 2,
+        rows: 3,
         mono: true,
         ..crate::vars::Field::line(r#"{"token": "{{token}}"}"#, f32::INFINITY)
     };
-    changed |= crate::vars::show(ui, &mut io.auth, auth, vc.vars, &mut vc.hit).changed();
-    if !io.auth.trim().is_empty()
-        && !io.auth.contains("{{")
+    changed |= crate::vars::show(ui, &mut e.sio.auth, auth, vc.vars, &mut vc.hit).changed();
+    if !e.sio.auth.trim().is_empty()
+        && !e.sio.auth.contains("{{")
         && !matches!(
-            serde_json::from_str::<serde_json::Value>(&io.auth),
+            serde_json::from_str::<serde_json::Value>(&e.sio.auth),
             Ok(serde_json::Value::Object(_))
         )
     {
@@ -952,44 +1133,45 @@ fn socketio_editor(
                 .small(),
         );
     }
-    ui.add_space(6.0);
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Event");
-        changed |= single(ui, vc, &mut io.event, "message", 200.0).changed();
-        changed |= ui
-            .checkbox(&mut io.ack, "Chờ ack")
-            .on_hover_text("Server trả lời qua callback (ack)")
-            .changed();
-        let can = sio.connected && !io.event.trim().is_empty();
-        if ui
-            .add_enabled(can, egui::Button::new(RichText::new("Emit").strong()))
-            .on_hover_text("Ctrl+Enter")
-            .on_disabled_hover_text(if sio.connected {
-                "Nhập tên event"
-            } else {
-                "Kết nối trước"
-            })
-            .clicked()
-        {
-            emit = true;
-        }
-    });
+    changed
+}
+
+/// Tab Events: danh sách event lắng nghe. Rỗng = hiện mọi event server gửi.
+fn sio_events_tab(ui: &mut Ui, io: &mut SocketIoSpec, p: &Palette, vc: &mut VarCtx) -> bool {
+    let mut changed = false;
+    let any_on = io
+        .listen
+        .iter()
+        .any(|l| l.enabled && !l.name.trim().is_empty());
     ui.label(
-        RichText::new(
-            "Tham số: JSON hợp lệ gửi như JSON, chữ khác gửi như chuỗi, để trống = không có",
-        )
+        RichText::new(if any_on {
+            "Chỉ hiện event có trong danh sách (đang bật). Event khác bị ẩn và chỉ đếm."
+        } else {
+            "Đang hiện mọi event server gửi. Thêm tên event để chỉ lắng nghe những event đó."
+        })
         .color(p.weak)
         .small(),
     );
-    let msg = crate::vars::Field {
-        id: Some(Id::unique("sio-message")),
-        rows: 6,
-        mono: true,
-        ..crate::vars::Field::line(r#"{"text": "xin chào"}"#, f32::INFINITY)
-    };
-    changed |= crate::vars::show(ui, &mut io.message, msg, vc.vars, &mut vc.hit).changed();
-    (changed, emit)
+    ui.add_space(4.0);
+    let mut remove = None;
+    for (i, l) in io.listen.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut l.enabled, "").changed();
+            changed |= single(ui, vc, &mut l.name, "tên event", 260.0).changed();
+            if ui.button("Xoá").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        io.listen.remove(i);
+        changed = true;
+    }
+    if ui.button("+ Thêm event").clicked() {
+        io.listen.push(SioListen::new(""));
+        changed = true;
+    }
+    changed
 }
 
 /// Biến của môi trường đang dùng (mượn) + biến đang được Ctrl + rê chuột trong khung hình này.
@@ -1466,85 +1648,230 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
     }
 }
 
-/// Log của kết nối Socket.IO: trạng thái, event nhận, event gửi.
+/// Khung Response của Socket.IO (như Postman): trạng thái, ô tìm, lọc Tất cả/Đã gửi/Đã nhận, xoá;
+/// mỗi tin nhắn một dòng (mũi tên hướng, tên event, tóm tắt, giờ), bấm để xem từng Arg.
 fn sio_log(ui: &mut Ui, s: &mut AppState, p: &Palette) {
     let mut clear = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("SOCKET.IO").small().strong().color(p.weak));
-        let (text, color) = if s.sio.connected {
-            ("● đã kết nối", p.ok)
+        ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
+        let (text, fg) = if s.sio.connected {
+            ("Connected", p.ok)
         } else if s.sio.conn.is_some() {
-            ("● đang kết nối…", p.warn)
+            ("Đang kết nối…", p.warn)
         } else {
-            ("○ chưa kết nối", p.weak)
+            ("Disconnected", p.weak)
         };
-        ui.label(RichText::new(text).small().color(color));
+        Frame::new()
+            .stroke(egui::Stroke::new(1.0, fg))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(8, 1))
+            .show(ui, |ui| {
+                ui.label(RichText::new(format!("● {text}")).small().color(fg));
+            });
+        if s.sio.hidden > 0 {
+            ui.label(
+                RichText::new(format!("ẩn {} event ngoài tab Events", s.sio.hidden))
+                    .small()
+                    .color(p.weak),
+            );
+        }
         if s.sio.dropped > 0 {
             ui.label(
-                RichText::new(format!("(đã bỏ {} dòng cũ)", s.sio.dropped))
+                RichText::new(format!("bỏ {} dòng cũ", s.sio.dropped))
                     .small()
                     .color(p.weak),
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !s.sio.log.is_empty() && ui.button("Xoá log").clicked() {
+            if ui
+                .add_enabled(!s.sio.log.is_empty(), egui::Button::new("Xoá"))
+                .on_hover_text("Xoá mọi tin nhắn")
+                .clicked()
+            {
                 clear = true;
             }
+            let label = |f: SioFilter| match f {
+                SioFilter::All => "Tất cả",
+                SioFilter::Sent => "Đã gửi",
+                SioFilter::Received => "Đã nhận",
+            };
+            ComboBox::from_id_salt("sio-filter")
+                .selected_text(label(s.sio.filter))
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    for f in [SioFilter::All, SioFilter::Sent, SioFilter::Received] {
+                        ui.selectable_value(&mut s.sio.filter, f, label(f));
+                    }
+                });
+            ui.add(
+                TextEdit::singleline(&mut s.sio.search)
+                    .hint_text("Tìm tin nhắn")
+                    .desired_width(170.0),
+            );
         });
     });
     if clear {
         s.sio.clear();
     }
+    ui.add_space(4.0);
     if s.sio.log.is_empty() {
-        ui.add_space(8.0);
         ui.label(
-            RichText::new(
-                "Chưa có kết nối. Bấm Kết nối (Ctrl+Enter), rồi Emit trong tab Socket.IO.",
-            )
-            .color(p.weak),
+            RichText::new("Chưa có tin nhắn. Bấm Kết nối (Ctrl+Enter), rồi Send ở tab Message.")
+                .color(p.weak),
         );
         return;
     }
+    let rows = s.sio.visible();
+    if rows.is_empty() {
+        ui.label(RichText::new("Không có tin nhắn khớp bộ lọc.").color(p.weak));
+        return;
+    }
+    let mut toggle = None;
+    let mut copy = None;
     ScrollArea::vertical()
         .id_salt("sio-log")
         .auto_shrink([false, false])
         .stick_to_bottom(true)
         .show(ui, |ui| {
-            for line in &s.sio.log {
-                // Chữ thay cho mũi tên: font mặc định không có glyph ↑ ↓.
-                let (arrow, color) = match line.dir {
-                    SioDir::In => ("nhận", p.accent),
-                    SioDir::Out => ("gửi", p.method("POST")),
-                    SioDir::Info => ("•", p.weak),
-                    SioDir::Error => ("lỗi", p.error),
+            for &i in &rows {
+                let line = &s.sio.log[i];
+                let color = match line.dir {
+                    SioDir::In => p.method("POST"),
+                    SioDir::Out => p.ok,
+                    SioDir::Info => p.weak,
+                    SioDir::Error => p.error,
                 };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:>7.3}s", line.at_ms as f64 / 1000.0))
-                            .monospace()
-                            .small()
-                            .color(p.weak),
-                    );
-                    ui.label(RichText::new(arrow).strong().color(color));
-                    ui.label(RichText::new(&line.title).strong().color(color));
-                });
-                if !line.body.is_empty() {
-                    let mut text: &str = &line.body;
-                    let json = crate::json::is_valid(&line.body);
-                    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                        ui.painter()
-                            .layout_job(code_job(ui, buf.as_str(), wrap, json, &[], 0, &[]))
-                    };
-                    TextEdit::multiline(&mut text)
-                        .code_editor()
-                        .desired_rows(1)
-                        .desired_width(f32::INFINITY)
-                        .layouter(&mut layouter)
-                        .show(ui);
-                }
-                ui.add_space(2.0);
+                let bg = if line.expanded {
+                    p.bar_bg
+                } else {
+                    Color32::TRANSPARENT
+                };
+                Frame::new()
+                    .fill(bg)
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(6, 3))
+                    .show(ui, |ui| {
+                        let head = ui.horizontal(|ui| {
+                            sio_icon(ui, line.dir, color);
+                            if matches!(line.dir, SioDir::In | SioDir::Out) {
+                                Frame::new()
+                                    .fill(p.row_hover)
+                                    .corner_radius(4)
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(&line.title).strong().color(color));
+                                    });
+                            } else {
+                                ui.label(RichText::new(&line.title).color(color));
+                            }
+                            if !line.note.is_empty() {
+                                ui.label(RichText::new(&line.note).small().color(p.weak));
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(&line.time).monospace().small().color(p.weak),
+                                    );
+                                    if !line.expanded && !line.preview.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&line.preview)
+                                                    .monospace()
+                                                    .color(p.weak),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                },
+                            );
+                        });
+                        let click = ui.interact(
+                            head.response.rect,
+                            Id::unique(("sio-row", i)),
+                            Sense::click(),
+                        );
+                        if !line.args.is_empty() && click.clicked() {
+                            toggle = Some(i);
+                        }
+                        if !line.args.is_empty() {
+                            click.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        }
+                        if line.expanded {
+                            for (k, a) in line.args.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("Arg {}", k + 1))
+                                            .small()
+                                            .strong()
+                                            .color(p.weak),
+                                    );
+                                    if ui.small_button("Copy").clicked() {
+                                        copy = Some(a.clone());
+                                    }
+                                });
+                                let mut text: &str = a;
+                                let json = crate::json::is_valid(a);
+                                let mut layouter =
+                                    |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                        ui.painter().layout_job(code_job(
+                                            ui,
+                                            buf.as_str(),
+                                            wrap,
+                                            json,
+                                            &[],
+                                            0,
+                                            &[],
+                                        ))
+                                    };
+                                TextEdit::multiline(&mut text)
+                                    .id(Id::unique(("sio-arg-view", i, k)))
+                                    .code_editor()
+                                    .desired_rows(1)
+                                    .desired_width(f32::INFINITY)
+                                    .layouter(&mut layouter)
+                                    .show(ui);
+                            }
+                        }
+                    });
             }
         });
+    if let Some(i) = toggle
+        && let Some(l) = s.sio.log.get_mut(i)
+    {
+        l.expanded = !l.expanded;
+    }
+    if let Some(text) = copy {
+        ui.ctx().copy_text(text);
+        s.info("Đã chép tham số");
+    }
+}
+
+/// Biểu tượng hướng tự vẽ (font mặc định không có glyph mũi tên): gửi ↑, nhận ↓, trạng thái ●.
+fn sio_icon(ui: &mut Ui, dir: SioDir, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    let painter = ui.painter();
+    let c = rect.center();
+    let arrow = |up: bool| {
+        let s = if up { -1.0 } else { 1.0 };
+        let head = vec![
+            c + vec2(0.0, 6.0 * s),
+            c + vec2(-5.0, 0.5 * s),
+            c + vec2(5.0, 0.5 * s),
+        ];
+        let stem = egui::Rect::from_center_size(c + vec2(0.0, -2.5 * s), vec2(2.4, 7.0));
+        (head, stem)
+    };
+    match dir {
+        SioDir::Out | SioDir::In => {
+            let (head, stem) = arrow(dir == SioDir::Out);
+            painter.add(egui::Shape::convex_polygon(head, color, egui::Stroke::NONE));
+            painter.rect_filled(stem, 0.0, color);
+        }
+        SioDir::Info | SioDir::Error => {
+            painter.circle_filled(c, 3.5, color);
+        }
+    }
 }
 
 /// Trên mức này không tô màu JSON nữa (tô màu tạo một đoạn văn bản cho mỗi token mỗi lần vẽ).
@@ -2694,11 +3021,38 @@ mod tests {
             conn,
             SioEvent::Event {
                 name: "news".into(),
-                args: r#"{"a":[1,2]}"#.into(),
+                args: vec![r#"{"a":[1,2]}"#.into(), "\"chữ\"".into()],
                 ack_id: Some(3),
             },
         );
         s.receive_sio(conn, SioEvent::Notice("bỏ qua packet binary".into()));
+        frame(&ctx, &mut s, vec![]);
+
+        // Mở rộng một dòng, lọc, tìm; vẽ mọi tab của Socket.IO (Arg JSON sai, danh sách event).
+        s.sio.log.back_mut().unwrap().expanded = true;
+        let news = s.sio.log.iter().position(|l| l.title == "news").unwrap();
+        s.sio.log[news].expanded = true;
+        frame(&ctx, &mut s, vec![]);
+        s.sio.filter = crate::state::SioFilter::Sent;
+        frame(&ctx, &mut s, vec![]);
+        s.sio.filter = crate::state::SioFilter::All;
+        s.sio.search = "chữ".into();
+        frame(&ctx, &mut s, vec![]);
+        s.sio.search.clear();
+        s.editor.sio.args = vec![SioArg::json("{sai"), SioArg::text("x")];
+        s.editor.sio.listen = vec![SioListen::new("news")];
+        for t in [
+            EditorTab::SocketIo,
+            EditorTab::Headers,
+            EditorTab::Auth,
+            EditorTab::SioSettings,
+            EditorTab::SioEvents,
+        ] {
+            ctx.data_mut(|d| d.insert_temp(Id::unique(SIO_TAB_ID), t));
+            frame(&ctx, &mut s, vec![]);
+        }
+        ctx.data_mut(|d| d.insert_temp(Id::unique(SIO_TAB_ID), EditorTab::SocketIo));
+        s.editor.sio.args.clear();
         frame(&ctx, &mut s, vec![]);
 
         // Đã kết nối: Ctrl+Enter emit.
@@ -2713,7 +3067,7 @@ mod tests {
                 conn,
                 SioCommand::Emit {
                     event: "say".into(),
-                    message: String::new(),
+                    args: vec![],
                     ack: false
                 }
             ))

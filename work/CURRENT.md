@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261202-socketio (task 015 Socket.IO GUI).
+- Tạo PR cho nhánh claude/20261202-socketio (task 015 + 015b giao diện kiểu Postman).

@@ -161,7 +161,7 @@ impl Worker {
 mod tests {
     use std::time::Duration;
 
-    use rest_tool_core::SOCKET_IO;
+    use rest_tool_core::{SOCKET_IO, SioArg};
 
     use super::*;
 
@@ -239,7 +239,7 @@ mod tests {
             6,
             SioCommand::Emit {
                 event: "echo".into(),
-                message: "1".into(),
+                args: vec![SioArg::json("1")],
                 ack: false,
             },
         );
@@ -247,12 +247,12 @@ mod tests {
             7,
             SioCommand::Emit {
                 event: "echo".into(),
-                message: "2".into(),
+                args: vec![SioArg::json("2")],
                 ack: false,
             },
         );
-        assert!(matches!(sio(&w), (7, SioEvent::Sent { args, .. }) if args == "2"));
-        assert!(matches!(sio(&w), (7, SioEvent::Event { args, .. }) if args == "2"));
+        assert!(matches!(sio(&w), (7, SioEvent::Sent { args, .. }) if args == ["2"]));
+        assert!(matches!(sio(&w), (7, SioEvent::Event { args, .. }) if args == ["2"]));
 
         // Kết nối mới thay kết nối cũ: kết nối cũ tự đóng.
         w.sio_connect(8, sio_spec(server.url()));

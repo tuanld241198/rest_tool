@@ -39,7 +39,8 @@ fn header(s: &SocketRef, name: &str) -> Value {
 /// Namespace `/` và `/admin` giống nhau, chỉ khác `/admin` đòi auth `{"token": "secret"}`
 /// (sai → connect_error `unauthorized`). Khi kết nối, server emit `hello` với
 /// `{"ns", "auth", "authorization", "x_test", "query"}`. Event:
-/// - `echo` → server emit `echo` lại đúng dữ liệu
+/// - `echo` → server emit `echo` lại đúng dữ liệu (tham số đầu)
+/// - `echo3` → nhận đúng 3 tham số, emit `echo3` lại với 3 tham số đó
 /// - `ack`  → trả ack với `{"got": dữ liệu}`
 /// - `bye`  → server ngắt socket
 pub fn socketio_server(ping_ms: u64) -> SioServer {
@@ -70,6 +71,13 @@ pub fn socketio_server(ping_ms: u64) -> SioServer {
                     s.on("echo", async |s: SocketRef, Data(d): Data<Value>| {
                         s.emit("echo", &d).ok();
                     });
+                    // Ba tham số: tuple được socketioxide trải ra thành nhiều tham số cả lúc nhận lẫn gửi.
+                    s.on(
+                        "echo3",
+                        async |s: SocketRef, Data(d): Data<(Value, Value, Value)>| {
+                            s.emit("echo3", &d).ok();
+                        },
+                    );
                     s.on("ack", async |Data(d): Data<Value>, ack: AckSender| {
                         ack.send(&json!({ "got": d })).ok();
                     });

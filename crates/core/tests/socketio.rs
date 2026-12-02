@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use rest_tool_core::socketio::run;
 use rest_tool_core::{
-    Auth, Header, HttpClient, RequestSpec, SOCKET_IO, SioCommand, SioEvent, SocketIoSpec,
+    Auth, Header, HttpClient, RequestSpec, SOCKET_IO, SioArg, SioCommand, SioEvent, SocketIoSpec,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -29,16 +29,23 @@ impl Conn {
             if let SioEvent::Event { name: n, args, .. } = self.next().await
                 && n == name
             {
-                return serde_json::from_str(&args).unwrap();
+                return match args.as_slice() {
+                    [one] => serde_json::from_str(one).unwrap(),
+                    many => Value::Array(
+                        many.iter()
+                            .map(|a| serde_json::from_str(a).unwrap())
+                            .collect(),
+                    ),
+                };
             }
         }
     }
 
-    fn emit(&self, event: &str, message: &str, ack: bool) {
+    fn emit(&self, event: &str, args: Vec<SioArg>, ack: bool) {
         self.cmds
             .send(SioCommand::Emit {
                 event: event.into(),
-                message: message.into(),
+                args,
                 ack,
             })
             .unwrap();
@@ -109,18 +116,38 @@ async fn emit_and_receive_events_keep_json_and_text() {
     let mut c = open(spec(server.url(), SocketIoSpec::default()));
     c.event("hello").await;
 
-    c.emit("echo", r#"{"b":1,"a":[true,null]}"#, false);
+    c.emit(
+        "echo",
+        vec![SioArg::json(r#"{"b":1,"a":[true,null]}"#)],
+        false,
+    );
     let SioEvent::Sent { name, args, ack_id } = c.next().await else {
         panic!("phải báo đã gửi");
     };
     assert_eq!(
-        (name.as_str(), args.as_str(), ack_id),
-        ("echo", r#"{"b":1,"a":[true,null]}"#, None)
+        (name.as_str(), args, ack_id),
+        ("echo", vec![r#"{"b":1,"a":[true,null]}"#.to_string()], None)
     );
     assert_eq!(c.event("echo").await, json!({"b": 1, "a": [true, null]}));
 
-    c.emit("echo", "xin chào", false);
+    c.emit("echo", vec![SioArg::text("xin chào")], false);
     assert_eq!(c.event("echo").await, json!("xin chào"));
+
+    // Nhiều tham số: server nhận đủ, theo thứ tự.
+    c.emit(
+        "echo3",
+        vec![SioArg::text("a"), SioArg::json("2"), SioArg::json("[3]")],
+        false,
+    );
+    let echoed = c.event("echo3").await;
+    assert_eq!(echoed, json!(["a", 2, [3]]), "{echoed}");
+
+    // JSON sai: không gửi, báo lại.
+    c.emit("echo", vec![SioArg::json("{sai")], false);
+    let SioEvent::Notice(n) = c.next().await else {
+        panic!("phải báo lỗi tham số")
+    };
+    assert!(n.contains("Arg 1"), "{n}");
 }
 
 #[tokio::test]
@@ -130,7 +157,11 @@ async fn emit_with_ack_receives_ack_with_same_id() {
     c.event("hello").await;
 
     for expected_id in [0, 1] {
-        c.emit("ack", &format!("{{\"n\":{expected_id}}}"), true);
+        c.emit(
+            "ack",
+            vec![SioArg::json(format!("{{\"n\":{expected_id}}}"))],
+            true,
+        );
         let SioEvent::Sent { ack_id, .. } = c.next().await else {
             panic!("phải báo đã gửi");
         };
@@ -139,7 +170,7 @@ async fn emit_with_ack_receives_ack_with_same_id() {
             panic!("phải nhận ack");
         };
         assert_eq!(id, expected_id);
-        let v: Value = serde_json::from_str(&args).unwrap();
+        let v: Value = serde_json::from_str(&args[0]).unwrap();
         assert_eq!(v, json!({"got": {"n": expected_id}}));
     }
 }
@@ -160,7 +191,7 @@ async fn custom_namespace_with_auth_from_field_or_url_path() {
     let hello = c.event("hello").await;
     assert_eq!(hello["ns"], "/admin");
     assert_eq!(hello["auth"], json!({"token": "secret"}));
-    c.emit("echo", "1", false);
+    c.emit("echo", vec![SioArg::json("1")], false);
     assert_eq!(c.event("echo").await, json!(1));
 
     // Namespace lấy từ path của URL như socket.io-client.
@@ -231,7 +262,7 @@ async fn server_disconnect_is_reported() {
     let server = testkit::socketio_server(25_000);
     let mut c = open(spec(server.url(), SocketIoSpec::default()));
     c.event("hello").await;
-    c.emit("bye", "", false);
+    c.emit("bye", vec![], false);
     assert_eq!(c.closed().await, "server ngắt namespace");
 }
 
@@ -242,7 +273,7 @@ async fn connection_survives_several_ping_cycles() {
     let mut c = open(spec(server.url(), SocketIoSpec::default()));
     c.event("hello").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
-    c.emit("echo", "\"còn sống\"", false);
+    c.emit("echo", vec![SioArg::text("còn sống")], false);
     assert_eq!(c.event("echo").await, json!("còn sống"));
     assert_eq!(server.disconnect_count(), 0);
 }

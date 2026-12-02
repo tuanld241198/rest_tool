@@ -21,7 +21,8 @@ pub use env::{Environment, Variable};
 pub use error::Error;
 pub use http::HttpClient;
 pub use model::{
-    Auth, BodyKind, FormField, Header, RequestSpec, ResponseData, SOCKET_IO, SocketIoSpec,
+    Auth, BodyKind, FormField, Header, RequestSpec, ResponseData, SOCKET_IO, SioArg, SioArgKind,
+    SioListen, SocketIoSpec,
 };
 pub use proxy::{ProxyMode, ProxySettings};
 pub use socketio::{SioCommand, SioEvent};

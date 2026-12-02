@@ -46,3 +46,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 015: core ws.rs + socketio.rs + testkit (tungstenite, socketioxide) + test pass; XML lưu socketio.
 - 2026-12-02 015: GUI Socket.IO (worker async 1 luồng, state SioState, tab + log); test pass; chạy thật OK.
 - 2026-12-02 015 XONG: Socket.IO GUI, verify PASS, report 015, push claude/20261202-socketio.
+- 2026-12-02 015b: giao diện Socket.IO kiểu Postman (Arg Text/JSON, Settings, Events, Response lọc/tìm/mở rộng); test pass.
+- 2026-12-02 015b: verify -Quick PASS + bench-mem/bench-gui trong ngân sách (target\preview, exe release đang mở); report 015 cập nhật.

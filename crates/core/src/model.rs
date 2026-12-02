@@ -154,12 +154,88 @@ pub struct SocketIoSpec {
     /// Tên event soạn sẵn.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub event: String,
-    /// Tham số của event: JSON hợp lệ gửi như JSON, còn lại gửi như chuỗi; rỗng = không tham số.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub message: String,
+    /// Các tham số của event soạn sẵn (Arg 1, Arg 2... như Postman); rỗng = không tham số.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<SioArg>,
     /// Emit có chờ ack.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ack: bool,
+    /// Event lắng nghe (tab Events). Rỗng = hiện mọi event server gửi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen: Vec<SioListen>,
+}
+
+/// Kiểu một tham số emit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SioArgKind {
+    /// Gửi nguyên chữ như một chuỗi JSON.
+    #[default]
+    Text,
+    /// Gửi như giá trị JSON (phải hợp lệ).
+    Json,
+}
+
+fn is_text(k: &SioArgKind) -> bool {
+    *k == SioArgKind::Text
+}
+
+/// Một tham số emit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SioArg {
+    #[serde(default, skip_serializing_if = "is_text")]
+    pub kind: SioArgKind,
+    #[serde(default)]
+    pub value: String,
+}
+
+impl SioArg {
+    pub fn text(v: impl Into<String>) -> Self {
+        Self {
+            kind: SioArgKind::Text,
+            value: v.into(),
+        }
+    }
+
+    pub fn json(v: impl Into<String>) -> Self {
+        Self {
+            kind: SioArgKind::Json,
+            value: v.into(),
+        }
+    }
+}
+
+/// Một event trong danh sách lắng nghe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SioListen {
+    pub name: String,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl SioListen {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            enabled: true,
+        }
+    }
+}
+
+impl SocketIoSpec {
+    /// Event `name` có được hiện không: danh sách rỗng (hoặc không mục nào bật) = mọi event.
+    pub fn listens_to(&self, name: &str) -> bool {
+        let mut on = self
+            .listen
+            .iter()
+            .filter(|l| l.enabled && !l.name.trim().is_empty());
+        let mut any = false;
+        let hit = on.any(|l| {
+            any = true;
+            l.name.trim() == name
+        });
+        hit || !any
+    }
 }
 
 impl RequestSpec {

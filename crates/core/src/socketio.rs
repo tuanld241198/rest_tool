@@ -13,17 +13,17 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::error::Error;
 use crate::http::HttpClient;
-use crate::model::{RequestSpec, SocketIoSpec};
+use crate::model::{RequestSpec, SioArg, SioArgKind, SocketIoSpec};
 use crate::prepare;
 use crate::ws::WsMessage;
 
 /// Lệnh từ giao diện gửi vào kết nối đang mở.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SioCommand {
-    /// `message`: JSON hợp lệ gửi như JSON, chuỗi khác gửi như chuỗi, rỗng = không tham số.
+    /// Emit event với các tham số (Text → chuỗi, JSON → giá trị JSON).
     Emit {
         event: String,
-        message: String,
+        args: Vec<SioArg>,
         ack: bool,
     },
     Disconnect,
@@ -36,18 +36,18 @@ pub enum SioEvent {
     Connected { namespace: String, sid: String },
     /// Server từ chối namespace (connect_error). Theo sau là `Closed`.
     ConnectError(String),
-    /// Server emit. `args`: JSON của tham số (một tham số: chính nó; nhiều: mảng; không có: rỗng).
+    /// Server emit. `args`: JSON nguyên văn của từng tham số.
     Event {
         name: String,
-        args: String,
+        args: Vec<String>,
         ack_id: Option<u64>,
     },
     /// Server trả ack cho emit có `id`.
-    Ack { id: u64, args: String },
+    Ack { id: u64, args: Vec<String> },
     /// Đã gửi emit (sau khi ghi xong lên kết nối).
     Sent {
         name: String,
-        args: String,
+        args: Vec<String>,
         ack_id: Option<u64>,
     },
     /// Thông tin khác (packet không hỗ trợ, lệnh bị bỏ qua...).
@@ -153,28 +153,36 @@ pub fn encode_connect(ns: &str, auth: &str) -> String {
     format!("40{}{}", ns_prefix(ns), auth.trim())
 }
 
-/// Tham số emit dạng JSON: JSON hợp lệ giữ nguyên văn (giữ thứ tự key), còn lại thành chuỗi JSON.
-/// Rỗng → `None` (emit không tham số).
-pub fn arg_json(message: &str) -> Option<String> {
-    if message.trim().is_empty() {
-        return None;
-    }
-    if serde_json::from_str::<serde::de::IgnoredAny>(message).is_ok() {
-        Some(message.trim().to_string())
-    } else {
-        Some(serde_json::Value::String(message.to_string()).to_string())
+/// Tham số emit dạng JSON. Text → chuỗi JSON; JSON → giữ nguyên văn (giữ thứ tự key), phải hợp lệ.
+pub fn arg_json(arg: &SioArg) -> Result<String, String> {
+    match arg.kind {
+        SioArgKind::Text => Ok(serde_json::Value::String(arg.value.clone()).to_string()),
+        SioArgKind::Json => {
+            let v = arg.value.trim();
+            serde_json::from_str::<serde::de::IgnoredAny>(v)
+                .map(|_| v.to_string())
+                .map_err(|e| format!("JSON không hợp lệ: {e}"))
+        }
     }
 }
 
-/// Packet EVENT `42[ns,][id]["event",arg]`.
-pub fn encode_event(ns: &str, event: &str, arg: Option<&str>, id: Option<u64>) -> String {
+/// Mọi tham số dạng JSON; tham số lỗi báo kèm số thứ tự (Arg 1, Arg 2...).
+pub fn args_json(args: &[SioArg]) -> Result<Vec<String>, String> {
+    args.iter()
+        .enumerate()
+        .map(|(i, a)| arg_json(a).map_err(|e| format!("Arg {}: {e}", i + 1)))
+        .collect()
+}
+
+/// Packet EVENT `42[ns,][id]["event",arg1,arg2...]`.
+pub fn encode_event(ns: &str, event: &str, args: &[String], id: Option<u64>) -> String {
     let mut out = format!("42{}", ns_prefix(ns));
     if let Some(id) = id {
         out.push_str(&id.to_string());
     }
     out.push('[');
     out.push_str(&serde_json::Value::String(event.to_string()).to_string());
-    if let Some(a) = arg {
+    for a in args {
         out.push(',');
         out.push_str(a);
     }
@@ -221,8 +229,8 @@ pub fn parse_packet(s: &str) -> Result<Packet, String> {
     }
 }
 
-/// Tách `["tên", a, b]` → (`tên`, JSON tham số). Giữ nguyên văn từng tham số.
-pub fn split_event(data: &str) -> Result<(String, String), String> {
+/// Tách `["tên", a, b]` → (`tên`, [`a`, `b`]). Giữ nguyên văn từng tham số.
+pub fn split_event(data: &str) -> Result<(String, Vec<String>), String> {
     let items: Vec<Box<RawValue>> =
         serde_json::from_str(data).map_err(|e| format!("event không phải mảng JSON: {e}"))?;
     let mut it = items.into_iter();
@@ -230,26 +238,14 @@ pub fn split_event(data: &str) -> Result<(String, String), String> {
         .next()
         .ok_or("event rỗng")
         .and_then(|n| serde_json::from_str(n.get()).map_err(|_| "tên event không phải chuỗi"))?;
-    let args: Vec<Box<RawValue>> = it.collect();
-    Ok((name, join_args(&args)))
+    Ok((name, it.map(|a| a.get().to_string()).collect()))
 }
 
-/// JSON tham số của ack (`[a, b]`).
-pub fn ack_args(data: &str) -> String {
+/// Tham số của ack (`[a, b]` → [`a`, `b`]).
+pub fn ack_args(data: &str) -> Vec<String> {
     match serde_json::from_str::<Vec<Box<RawValue>>>(data) {
-        Ok(items) => join_args(&items),
-        Err(_) => data.to_string(),
-    }
-}
-
-fn join_args(args: &[Box<RawValue>]) -> String {
-    match args {
-        [] => String::new(),
-        [one] => one.get().to_string(),
-        many => {
-            let parts: Vec<&str> = many.iter().map(|a| a.get()).collect();
-            format!("[{}]", parts.join(","))
-        }
+        Ok(items) => items.iter().map(|a| a.get().to_string()).collect(),
+        Err(_) => vec![data.to_string()],
     }
 }
 
@@ -410,7 +406,7 @@ async fn session(
                 }
             },
             cmd = cmds.recv() => match cmd {
-                Some(SioCommand::Emit { event, message, ack }) => {
+                Some(SioCommand::Emit { event, args, ack }) => {
                     if !connected {
                         on_event(SioEvent::Notice("chưa vào namespace, chưa emit được".into()));
                         continue;
@@ -419,14 +415,20 @@ async fn session(
                         on_event(SioEvent::Notice("chưa nhập tên event".into()));
                         continue;
                     }
+                    let args = match args_json(&args) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            on_event(SioEvent::Notice(format!("không emit: {e}")));
+                            continue;
+                        }
+                    };
                     let id = ack.then(|| {
                         let id = next_ack;
                         next_ack += 1;
                         id
                     });
-                    let arg = arg_json(&message);
-                    ws.send_text(&encode_event(&ns, &event, arg.as_deref(), id)).await?;
-                    on_event(SioEvent::Sent { name: event, args: arg.unwrap_or_default(), ack_id: id });
+                    ws.send_text(&encode_event(&ns, &event, &args, id)).await?;
+                    on_event(SioEvent::Sent { name: event, args, ack_id: id });
                 }
                 // Lệnh ngắt, hoặc giao diện bỏ kết nối này.
                 Some(SioCommand::Disconnect) | None => {
@@ -498,21 +500,39 @@ mod tests {
             encode_connect("/admin", r#"{"token":"x"}"#),
             r#"40/admin,{"token":"x"}"#
         );
-        assert_eq!(encode_event("/", "hi", None, None), r#"42["hi"]"#);
+        assert_eq!(encode_event("/", "hi", &[], None), r#"42["hi"]"#);
         assert_eq!(
-            encode_event("/a", "m\"x", Some(r#"{"b":1,"a":2}"#), Some(7)),
-            r#"42/a,7["m\"x",{"b":1,"a":2}]"#
+            encode_event(
+                "/a",
+                "m\"x",
+                &[r#"{"b":1,"a":2}"#.into(), "\"t\"".into()],
+                Some(7)
+            ),
+            r#"42/a,7["m\"x",{"b":1,"a":2},"t"]"#
         );
     }
 
     #[test]
-    fn arg_json_keeps_json_and_quotes_text() {
-        assert_eq!(arg_json(""), None);
-        assert_eq!(arg_json("  "), None);
-        assert_eq!(arg_json(r#" {"z":1,"a":2} "#).unwrap(), r#"{"z":1,"a":2}"#);
-        assert_eq!(arg_json("42").unwrap(), "42");
-        assert_eq!(arg_json("xin chào").unwrap(), r#""xin chào""#);
-        assert_eq!(arg_json("{bad").unwrap(), r#""{bad""#);
+    fn args_follow_their_kind() {
+        assert_eq!(arg_json(&SioArg::text("")).unwrap(), r#""""#);
+        assert_eq!(arg_json(&SioArg::text("42")).unwrap(), r#""42""#);
+        assert_eq!(
+            arg_json(&SioArg::text("xin chào")).unwrap(),
+            r#""xin chào""#
+        );
+        assert_eq!(
+            arg_json(&SioArg::json(r#" {"z":1,"a":2} "#)).unwrap(),
+            r#"{"z":1,"a":2}"#
+        );
+        assert_eq!(arg_json(&SioArg::json("42")).unwrap(), "42");
+        assert!(arg_json(&SioArg::json("{bad")).is_err());
+        assert!(arg_json(&SioArg::json("")).is_err());
+        let err = args_json(&[SioArg::text("a"), SioArg::json("x")]).unwrap_err();
+        assert!(err.starts_with("Arg 2:"), "{err}");
+        assert_eq!(
+            args_json(&[SioArg::text("a"), SioArg::json("[1]")]).unwrap(),
+            [r#""a""#, "[1]"]
+        );
     }
 
     #[test]
@@ -561,21 +581,19 @@ mod tests {
 
     #[test]
     fn splits_event_args_keeping_raw_json() {
-        assert_eq!(
-            split_event(r#"["e"]"#).unwrap(),
-            ("e".into(), String::new())
-        );
+        assert_eq!(split_event(r#"["e"]"#).unwrap(), ("e".into(), vec![]));
         assert_eq!(
             split_event(r#"["e", {"z":1,"a":2}]"#).unwrap(),
-            ("e".into(), r#"{"z":1,"a":2}"#.into())
+            ("e".into(), vec![r#"{"z":1,"a":2}"#.to_string()])
         );
         assert_eq!(
             split_event(r#"["e",1,"x"]"#).unwrap(),
-            ("e".into(), r#"[1,"x"]"#.into())
+            ("e".into(), vec!["1".to_string(), r#""x""#.to_string()])
         );
         assert!(split_event(r#"[1]"#).is_err());
         assert!(split_event("{}").is_err());
-        assert_eq!(ack_args(r#"[{"ok":true}]"#), r#"{"ok":true}"#);
+        assert_eq!(ack_args(r#"[{"ok":true}, 2]"#), [r#"{"ok":true}"#, "2"]);
+        assert_eq!(ack_args("[]"), Vec::<String>::new());
     }
 
     #[test]

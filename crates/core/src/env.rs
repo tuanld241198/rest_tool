@@ -167,14 +167,14 @@ pub fn resolve(mut spec: RequestSpec, vars: &[Variable]) -> (RequestSpec, Missin
         apply(token, vars, m);
     }
     if let Some(io) = &mut spec.socketio {
-        for f in [
-            &mut io.path,
-            &mut io.namespace,
-            &mut io.auth,
-            &mut io.event,
-            &mut io.message,
-        ] {
+        for f in [&mut io.path, &mut io.namespace, &mut io.auth, &mut io.event] {
             apply(f, vars, m);
+        }
+        for a in &mut io.args {
+            apply(&mut a.value, vars, m);
+        }
+        for l in &mut io.listen {
+            apply(&mut l.name, vars, m);
         }
     }
     (spec, missing)
@@ -269,16 +269,36 @@ mod tests {
                 namespace: "/{{token}}".into(),
                 auth: r#"{"t":"{{token}}"}"#.into(),
                 event: "e-{{token}}".into(),
-                message: "m-{{token}}".into(),
+                args: vec![
+                    crate::model::SioArg::text("m-{{token}}"),
+                    crate::model::SioArg::json(r#"{"t":"{{token}}"}"#),
+                ],
                 ack: true,
+                listen: vec![crate::model::SioListen::new("l-{{token}}")],
             })),
             ..Default::default()
         };
         let (out, missing) = resolve(spec, &vars());
         let io = out.socketio.as_ref().unwrap();
         assert_eq!(
-            [&io.path, &io.namespace, &io.auth, &io.event, &io.message],
-            ["/abc", "/abc", r#"{"t":"abc"}"#, "e-abc", "m-abc"]
+            [
+                &io.path,
+                &io.namespace,
+                &io.auth,
+                &io.event,
+                &io.args[0].value,
+                &io.args[1].value,
+                &io.listen[0].name
+            ],
+            [
+                "/abc",
+                "/abc",
+                r#"{"t":"abc"}"#,
+                "e-abc",
+                "m-abc",
+                r#"{"t":"abc"}"#,
+                "l-abc"
+            ]
         );
         assert_eq!(out.url, "http://127.0.0.1:8080/u");
         assert_eq!(out.headers, vec![Header::new("X-abc", "v=abc")]);

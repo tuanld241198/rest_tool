@@ -25,7 +25,9 @@
 
 use crate::collection::{Collection, CollectionError, FORMAT_VERSION, Folder, Item, SavedRequest};
 use crate::env::{Environment, Variable};
-use crate::model::{Auth, FormField, Header, RequestSpec, SocketIoSpec};
+use crate::model::{
+    Auth, FormField, Header, RequestSpec, SioArg, SioArgKind, SioListen, SocketIoSpec,
+};
 
 use super::{ExchangeError, Imported, kind_name, parse_kind};
 
@@ -179,11 +181,26 @@ impl Writer {
                 ("namespace", &io.namespace),
                 ("auth", &io.auth),
                 ("event", &io.event),
-                ("message", &io.message),
             ] {
                 if !v.is_empty() {
                     self.element(depth + 2, tag, v);
                 }
+            }
+            for a in &io.args {
+                self.indent(depth + 2);
+                self.out.push_str("<arg");
+                if a.kind == SioArgKind::Json {
+                    self.attr("type", "json");
+                }
+                self.text_close(&a.value, "arg");
+            }
+            for l in &io.listen {
+                self.indent(depth + 2);
+                self.out.push_str("<listen");
+                if !l.enabled {
+                    self.attr("enabled", "false");
+                }
+                self.text_close(&l.name, "listen");
             }
             self.indent(depth + 1);
             self.out.push_str("</socketio>\n");
@@ -640,7 +657,26 @@ fn to_item(
                         "namespace" => &mut io.namespace,
                         "auth" => &mut io.auth,
                         "event" => &mut io.event,
-                        "message" => &mut io.message,
+                        "arg" => {
+                            let kind = match f.attr("type").unwrap_or("text") {
+                                "json" => SioArgKind::Json,
+                                "text" => SioArgKind::Text,
+                                t => return Err(bad(format!("<arg type=\"{t}\"> không hợp lệ"))),
+                            };
+                            io.args.push(SioArg {
+                                kind,
+                                value: f.text,
+                            });
+                            continue;
+                        }
+                        "listen" => {
+                            let enabled = parse_bool(f.attr("enabled"), true, "enabled")?;
+                            io.listen.push(SioListen {
+                                name: f.text,
+                                enabled,
+                            });
+                            continue;
+                        }
                         other => {
                             warnings.push(format!("'{name}': bỏ qua <socketio><{other}>"));
                             continue;

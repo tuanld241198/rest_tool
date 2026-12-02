@@ -25,7 +25,7 @@
 
 use crate::collection::{Collection, CollectionError, FORMAT_VERSION, Folder, Item, SavedRequest};
 use crate::env::{Environment, Variable};
-use crate::model::{Auth, FormField, Header, RequestSpec};
+use crate::model::{Auth, FormField, Header, RequestSpec, SocketIoSpec};
 
 use super::{ExchangeError, Imported, kind_name, parse_kind};
 
@@ -166,6 +166,27 @@ impl Writer {
                 self.attr("enabled", "false");
             }
             self.text_close(&f.value, "field");
+        }
+        if let Some(io) = &s.socketio {
+            self.indent(depth + 1);
+            self.out.push_str("<socketio");
+            if io.ack {
+                self.attr("ack", "true");
+            }
+            self.out.push_str(">\n");
+            for (tag, v) in [
+                ("path", &io.path),
+                ("namespace", &io.namespace),
+                ("auth", &io.auth),
+                ("event", &io.event),
+                ("message", &io.message),
+            ] {
+                if !v.is_empty() {
+                    self.element(depth + 2, tag, v);
+                }
+            }
+            self.indent(depth + 1);
+            self.out.push_str("</socketio>\n");
         }
         self.indent(depth);
         self.out.push_str("</request>\n");
@@ -607,6 +628,27 @@ fn to_item(
                     file,
                     enabled,
                 });
+            }
+            "socketio" => {
+                let mut io = SocketIoSpec {
+                    ack: parse_bool(c.attr("ack"), false, "ack")?,
+                    ..Default::default()
+                };
+                for f in std::mem::take(&mut c.children) {
+                    let slot = match f.name.as_str() {
+                        "path" => &mut io.path,
+                        "namespace" => &mut io.namespace,
+                        "auth" => &mut io.auth,
+                        "event" => &mut io.event,
+                        "message" => &mut io.message,
+                        other => {
+                            warnings.push(format!("'{name}': bỏ qua <socketio><{other}>"));
+                            continue;
+                        }
+                    };
+                    *slot = f.text;
+                }
+                spec.socketio = Some(Box::new(io));
             }
             other => warnings.push(format!("'{name}': bỏ qua <{other}>")),
         }

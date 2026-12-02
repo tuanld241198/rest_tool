@@ -167,10 +167,25 @@ pub fn write(col: &Collection) -> Exported {
             "Postman không có timeout cho từng request: bỏ timeout của {timeouts} request"
         ));
     }
+    let sio = count_socketio(&col.items);
+    if sio > 0 {
+        warnings.push(format!(
+            "file collection Postman không chứa được Socket.IO: {sio} request Socket.IO xuất với method SOCKET.IO, mất cấu hình namespace/event"
+        ));
+    }
     Exported {
         text: serde_json::to_string_pretty(&doc).expect("Postman collection luôn serialize được"),
         warnings,
     }
+}
+
+fn count_socketio(list: &[Item]) -> usize {
+    list.iter()
+        .map(|i| match i {
+            Item::Folder(f) => count_socketio(&f.items),
+            Item::Request(r) => usize::from(r.spec.is_socketio()),
+        })
+        .sum()
 }
 
 fn items<'a>(list: &'a [Item], timeouts: &mut usize) -> Vec<PmItem<'a>> {

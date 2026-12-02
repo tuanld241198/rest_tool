@@ -43,3 +43,6 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 012 không chạy lại test khi logic không đổi: logic-hash.ps1, verify bỏ qua theo hash, needs-verify thu hẹp, hook Stop so nội dung; verify PASS 1 lần.
 - 2026-12-02 013 export/import JSON/XML/Postman (core exchange, CLI col export/import, GUI Import…/Export…): verify PASS, nhánh claude/20261202-export-import
 - 2026-12-02 task 014 import Yaak: exchange/yaak.rs, Format::Yaak (chỉ nhập), CLI/GUI, 7 test mới; file thật 80 request OK; verify PASS; nhánh claude/20261202-import-yaak
+- 2026-12-02 015: core ws.rs + socketio.rs + testkit (tungstenite, socketioxide) + test pass; XML lưu socketio.
+- 2026-12-02 015: GUI Socket.IO (worker async 1 luồng, state SioState, tab + log); test pass; chạy thật OK.
+- 2026-12-02 015 XONG: Socket.IO GUI, verify PASS, report 015, push claude/20261202-socketio.

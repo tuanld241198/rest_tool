@@ -146,7 +146,7 @@ fn apply(s: &mut String, vars: &[Variable], missing: &mut Missing) {
 }
 
 /// Thay biến trong mọi trường chữ của request: URL, header (tên và giá trị), body,
-/// form (tên, giá trị, đường dẫn file) và token Bearer. Nhận `spec` theo giá trị để sửa tại chỗ,
+/// form (tên, giá trị, đường dẫn file), token Bearer và cấu hình Socket.IO. Nhận `spec` theo giá trị để sửa tại chỗ,
 /// không tạo thêm bản sao.
 pub fn resolve(mut spec: RequestSpec, vars: &[Variable]) -> (RequestSpec, Missing) {
     let mut missing = Vec::new();
@@ -165,6 +165,17 @@ pub fn resolve(mut spec: RequestSpec, vars: &[Variable]) -> (RequestSpec, Missin
     }
     if let Some(Auth::Bearer { token }) = &mut spec.auth {
         apply(token, vars, m);
+    }
+    if let Some(io) = &mut spec.socketio {
+        for f in [
+            &mut io.path,
+            &mut io.namespace,
+            &mut io.auth,
+            &mut io.event,
+            &mut io.message,
+        ] {
+            apply(f, vars, m);
+        }
     }
     (spec, missing)
 }
@@ -253,9 +264,22 @@ mod tests {
             auth: Some(Auth::Bearer {
                 token: "{{token}}".into(),
             }),
+            socketio: Some(Box::new(crate::model::SocketIoSpec {
+                path: "/{{token}}".into(),
+                namespace: "/{{token}}".into(),
+                auth: r#"{"t":"{{token}}"}"#.into(),
+                event: "e-{{token}}".into(),
+                message: "m-{{token}}".into(),
+                ack: true,
+            })),
             ..Default::default()
         };
         let (out, missing) = resolve(spec, &vars());
+        let io = out.socketio.as_ref().unwrap();
+        assert_eq!(
+            [&io.path, &io.namespace, &io.auth, &io.event, &io.message],
+            ["/abc", "/abc", r#"{"t":"abc"}"#, "e-abc", "m-abc"]
+        );
         assert_eq!(out.url, "http://127.0.0.1:8080/u");
         assert_eq!(out.headers, vec![Header::new("X-abc", "v=abc")]);
         assert_eq!(out.body.as_deref(), Some(r#"{"t":"abc","n":"{{nope}}"}"#));

@@ -16,11 +16,11 @@ use crate::config;
 use crate::file_dialog;
 use crate::state::{
     AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
-    PickTarget, ResponseState, Search,
+    PickTarget, ResponseState, Search, SioDir, SioOut, SioState,
 };
 use crate::theme::{self, Palette};
 use crate::trim::{self, Trimmer};
-use crate::worker::Worker;
+use crate::worker::{Output, Worker};
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -71,7 +71,7 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &egui::Context) {
-        if self.state.outbox.is_empty() {
+        if self.state.outbox.is_empty() && self.state.sio_outbox.is_empty() {
             return;
         }
         let proxy = &self.state.settings.proxy;
@@ -87,14 +87,23 @@ impl App {
         for (id, spec) in self.state.outbox.drain(..) {
             worker.submit(id, spec);
         }
+        for out in self.state.sio_outbox.drain(..) {
+            match out {
+                SioOut::Connect(id, spec) => worker.sio_connect(id, spec),
+                SioOut::Command(id, cmd) => worker.sio_command(id, cmd),
+            }
+        }
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(w) = &self.worker {
-            while let Some((id, result)) = w.try_recv() {
-                self.state.receive(id, result);
+            while let Some(out) = w.try_recv() {
+                match out {
+                    Output::Http(id, result) => self.state.receive(id, result),
+                    Output::Sio(id, event) => self.state.receive_sio(id, event),
+                }
             }
         }
         if let Some((target, rx)) = &self.pick {
@@ -632,6 +641,7 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
         let short = match upper.as_str() {
             "DELETE" => "DEL",
             "OPTIONS" => "OPT",
+            rest_tool_core::SOCKET_IO => "SIO",
             other => other,
         };
         painter.text(
@@ -654,15 +664,17 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
 
 // --- Editor ---------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum EditorTab {
     Auth,
     #[default]
     Headers,
     Body,
+    SocketIo,
 }
 
 const URL_ID: &str = "url-input";
+const SIO_TAB_ID: &str = "editor-tab-sio";
 
 fn editor(ui: &mut Ui, s: &mut AppState) {
     let mut changed = false;
@@ -723,9 +735,20 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                     }
                 }
             });
+        let sio = s.editor.is_socketio();
         let sending = s.is_sending();
-        let send_label = if sending { "Đang gửi…" } else { "Gửi" };
-        let right_width = 230.0;
+        let send_label = if sio {
+            if s.sio.conn.is_some() {
+                "Ngắt"
+            } else {
+                "Kết nối"
+            }
+        } else if sending {
+            "Đang gửi…"
+        } else {
+            "Gửi"
+        };
+        let right_width = if sio { 110.0 } else { 230.0 };
         let has_vars = s.editor.url.contains("{{");
         let field = crate::vars::Field {
             id: Some(url_id),
@@ -767,6 +790,21 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         let send = egui::Button::new(RichText::new(send_label).strong().color(p.accent_text))
             .fill(p.accent)
             .min_size(vec2(88.0, 32.0));
+        if sio {
+            let hint = if s.sio.connected {
+                "Ctrl+Enter: emit event đang soạn"
+            } else {
+                "Ctrl+Enter: kết nối"
+            };
+            if ui.add(send).on_hover_text(hint).clicked() {
+                if s.sio.conn.is_some() {
+                    s.sio_disconnect();
+                } else {
+                    s.sio_connect();
+                }
+            }
+            return;
+        }
         if ui
             .add_enabled(!sending, send)
             .on_hover_text("Ctrl+Enter")
@@ -795,9 +833,18 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     }
     ui.add_space(6.0);
 
-    let tab_id = Id::unique("editor-tab");
-    let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or_default();
+    // Socket.IO nhớ tab riêng (mặc định tab Socket.IO); không có tab Body.
+    let sio = s.editor.is_socketio();
+    let tab_id = Id::unique(if sio { SIO_TAB_ID } else { "editor-tab" });
+    let mut tab: EditorTab = ui.data(|d| d.get_temp(tab_id)).unwrap_or(if sio {
+        EditorTab::SocketIo
+    } else {
+        EditorTab::Headers
+    });
     ui.horizontal(|ui| {
+        if sio {
+            ui.selectable_value(&mut tab, EditorTab::SocketIo, "Socket.IO");
+        }
         let auth_label = match s.editor.auth {
             AuthMode::None => "Auth".to_string(),
             AuthMode::Bearer => "Auth (Bearer)".to_string(),
@@ -805,16 +852,19 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
         let n = s.editor.headers.len();
         ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
-        ui.selectable_value(
-            &mut tab,
-            EditorTab::Body,
-            format!("Body ({})", body_kind_label(s.editor.body_kind)),
-        );
+        if !sio {
+            ui.selectable_value(
+                &mut tab,
+                EditorTab::Body,
+                format!("Body ({})", body_kind_label(s.editor.body_kind)),
+            );
+        }
     });
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
     ui.separator();
 
     let mut pick = None;
+    let mut emit_now = false;
     let mut vc = VarCtx {
         vars: s.collection.variables(),
         hit: url_hit,
@@ -829,6 +879,11 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             let can_pick = s.picking.is_none() && file_dialog::available();
             changed |= body_editor(ui, &mut s.editor, &p, can_pick, &mut pick, &mut vc);
         }
+        EditorTab::SocketIo => {
+            let (c, emit) = socketio_editor(ui, &mut s.editor, &s.sio, &p, &mut vc);
+            changed |= c;
+            emit_now = emit;
+        }
     }
     let hit = vc.hit;
 
@@ -839,7 +894,102 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
     if let Some(i) = pick {
         s.request_pick(PickTarget::FormRow(i));
     }
+    if emit_now {
+        s.sio_emit();
+    }
     crate::vars::open_popup(s, hit);
+}
+
+/// Tab Socket.IO: cấu hình kết nối (path, namespace, auth) và soạn event để emit.
+/// Trả về (đã sửa, bấm Emit).
+fn socketio_editor(
+    ui: &mut Ui,
+    e: &mut Editor,
+    sio: &SioState,
+    p: &Palette,
+    vc: &mut VarCtx,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut emit = false;
+    let io = &mut e.sio;
+    egui::Grid::new("sio-grid")
+        .num_columns(2)
+        .spacing(vec2(10.0, 6.0))
+        .show(ui, |ui| {
+            ui.label("Path");
+            changed |= single(ui, vc, &mut io.path, "/socket.io", 220.0).changed();
+            ui.end_row();
+            ui.label("Namespace");
+            changed |= single(
+                ui,
+                vc,
+                &mut io.namespace,
+                "/  (hoặc lấy từ path của URL)",
+                220.0,
+            )
+            .changed();
+            ui.end_row();
+        });
+    ui.add_space(4.0);
+    ui.label("Auth (JSON object, gửi khi vào namespace)");
+    let auth = crate::vars::Field {
+        id: Some(Id::unique("sio-auth")),
+        rows: 2,
+        mono: true,
+        ..crate::vars::Field::line(r#"{"token": "{{token}}"}"#, f32::INFINITY)
+    };
+    changed |= crate::vars::show(ui, &mut io.auth, auth, vc.vars, &mut vc.hit).changed();
+    if !io.auth.trim().is_empty()
+        && !io.auth.contains("{{")
+        && !matches!(
+            serde_json::from_str::<serde_json::Value>(&io.auth),
+            Ok(serde_json::Value::Object(_))
+        )
+    {
+        ui.label(
+            RichText::new("Auth phải là JSON object")
+                .color(p.warn)
+                .small(),
+        );
+    }
+    ui.add_space(6.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("Event");
+        changed |= single(ui, vc, &mut io.event, "message", 200.0).changed();
+        changed |= ui
+            .checkbox(&mut io.ack, "Chờ ack")
+            .on_hover_text("Server trả lời qua callback (ack)")
+            .changed();
+        let can = sio.connected && !io.event.trim().is_empty();
+        if ui
+            .add_enabled(can, egui::Button::new(RichText::new("Emit").strong()))
+            .on_hover_text("Ctrl+Enter")
+            .on_disabled_hover_text(if sio.connected {
+                "Nhập tên event"
+            } else {
+                "Kết nối trước"
+            })
+            .clicked()
+        {
+            emit = true;
+        }
+    });
+    ui.label(
+        RichText::new(
+            "Tham số: JSON hợp lệ gửi như JSON, chữ khác gửi như chuỗi, để trống = không có",
+        )
+        .color(p.weak)
+        .small(),
+    );
+    let msg = crate::vars::Field {
+        id: Some(Id::unique("sio-message")),
+        rows: 6,
+        mono: true,
+        ..crate::vars::Field::line(r#"{"text": "xin chào"}"#, f32::INFINITY)
+    };
+    changed |= crate::vars::show(ui, &mut io.message, msg, vc.vars, &mut vc.hit).changed();
+    (changed, emit)
 }
 
 /// Biến của môi trường đang dùng (mượn) + biến đang được Ctrl + rê chuột trong khung hình này.
@@ -1175,6 +1325,10 @@ enum ResponseTab {
 
 fn response_panel(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
+    if s.editor.is_socketio() {
+        sio_log(ui, s, &p);
+        return;
+    }
     ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
     match &s.response {
         ResponseState::None => {
@@ -1310,6 +1464,87 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             }
         }
     }
+}
+
+/// Log của kết nối Socket.IO: trạng thái, event nhận, event gửi.
+fn sio_log(ui: &mut Ui, s: &mut AppState, p: &Palette) {
+    let mut clear = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("SOCKET.IO").small().strong().color(p.weak));
+        let (text, color) = if s.sio.connected {
+            ("● đã kết nối", p.ok)
+        } else if s.sio.conn.is_some() {
+            ("● đang kết nối…", p.warn)
+        } else {
+            ("○ chưa kết nối", p.weak)
+        };
+        ui.label(RichText::new(text).small().color(color));
+        if s.sio.dropped > 0 {
+            ui.label(
+                RichText::new(format!("(đã bỏ {} dòng cũ)", s.sio.dropped))
+                    .small()
+                    .color(p.weak),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if !s.sio.log.is_empty() && ui.button("Xoá log").clicked() {
+                clear = true;
+            }
+        });
+    });
+    if clear {
+        s.sio.clear();
+    }
+    if s.sio.log.is_empty() {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(
+                "Chưa có kết nối. Bấm Kết nối (Ctrl+Enter), rồi Emit trong tab Socket.IO.",
+            )
+            .color(p.weak),
+        );
+        return;
+    }
+    ScrollArea::vertical()
+        .id_salt("sio-log")
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for line in &s.sio.log {
+                // Chữ thay cho mũi tên: font mặc định không có glyph ↑ ↓.
+                let (arrow, color) = match line.dir {
+                    SioDir::In => ("nhận", p.accent),
+                    SioDir::Out => ("gửi", p.method("POST")),
+                    SioDir::Info => ("•", p.weak),
+                    SioDir::Error => ("lỗi", p.error),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{:>7.3}s", line.at_ms as f64 / 1000.0))
+                            .monospace()
+                            .small()
+                            .color(p.weak),
+                    );
+                    ui.label(RichText::new(arrow).strong().color(color));
+                    ui.label(RichText::new(&line.title).strong().color(color));
+                });
+                if !line.body.is_empty() {
+                    let mut text: &str = &line.body;
+                    let json = crate::json::is_valid(&line.body);
+                    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        ui.painter()
+                            .layout_job(code_job(ui, buf.as_str(), wrap, json, &[], 0, &[]))
+                    };
+                    TextEdit::multiline(&mut text)
+                        .code_editor()
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                }
+                ui.add_space(2.0);
+            }
+        });
 }
 
 /// Trên mức này không tô màu JSON nữa (tô màu tạo một đoạn văn bản cho mỗi token mỗi lần vẽ).
@@ -2407,5 +2642,89 @@ mod tests {
         let mut s = sample();
         frame(&ctx, &mut s, vec![]);
         assert!(!missing_glyphs(&ctx, FontFamily::Proportional).is_empty());
+    }
+
+    #[test]
+    fn socketio_request_shows_its_tab_connects_with_ctrl_enter_and_renders_log() {
+        use rest_tool_core::{SOCKET_IO, SioCommand, SioEvent, SocketIoSpec};
+
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s
+            .collection
+            .add_request(
+                None,
+                "Chat",
+                RequestSpec {
+                    method: SOCKET_IO.into(),
+                    url: "http://h:1".into(),
+                    socketio: Some(Box::new(SocketIoSpec {
+                        event: "say".into(),
+                        auth: "[sai]".into(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.select(id);
+        frame(&ctx, &mut s, vec![]);
+        let tab = ctx.data(|d| d.get_temp::<EditorTab>(Id::unique(SIO_TAB_ID)));
+        assert_eq!(tab, Some(EditorTab::SocketIo));
+
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::Enter, egui::Modifiers::COMMAND)],
+        );
+        let Some(SioOut::Connect(conn, _)) = s.sio_outbox.pop() else {
+            panic!("Ctrl+Enter phải kết nối: {:?}", s.sio_outbox)
+        };
+        assert!(s.outbox.is_empty(), "không gửi HTTP");
+        frame(&ctx, &mut s, vec![]);
+
+        s.receive_sio(
+            conn,
+            SioEvent::Connected {
+                namespace: "/".into(),
+                sid: "x".into(),
+            },
+        );
+        s.receive_sio(
+            conn,
+            SioEvent::Event {
+                name: "news".into(),
+                args: r#"{"a":[1,2]}"#.into(),
+                ack_id: Some(3),
+            },
+        );
+        s.receive_sio(conn, SioEvent::Notice("bỏ qua packet binary".into()));
+        frame(&ctx, &mut s, vec![]);
+
+        // Đã kết nối: Ctrl+Enter emit.
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::Enter, egui::Modifiers::COMMAND)],
+        );
+        assert_eq!(
+            s.sio_outbox.pop(),
+            Some(SioOut::Command(
+                conn,
+                SioCommand::Emit {
+                    event: "say".into(),
+                    message: String::new(),
+                    ack: false
+                }
+            ))
+        );
+        s.receive_sio(conn, SioEvent::Closed("server ngắt namespace".into()));
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.sio.conn, None);
+
+        // Tab của HTTP không bị ảnh hưởng: chọn request HTTP vẫn vẽ bình thường.
+        let ping = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(ping);
+        frame(&ctx, &mut s, vec![]);
     }
 }

@@ -130,6 +130,42 @@ pub struct RequestSpec {
     /// Dòng của body form-urlencoded / multipart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub form: Vec<FormField>,
+    /// Cấu hình Socket.IO, dùng khi `method` là [`SOCKET_IO`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Box: request HTTP (đa số) chỉ tốn một con trỏ thay vì cả struct.
+    pub socketio: Option<Box<SocketIoSpec>>,
+}
+
+/// Giá trị `method` của request Socket.IO (không phải method HTTP).
+pub const SOCKET_IO: &str = "SOCKET.IO";
+
+/// Cấu hình kết nối Socket.IO và event soạn sẵn để emit. Trường rỗng = mặc định.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocketIoSpec {
+    /// Path của server, rỗng = `/socket.io`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// Namespace, rỗng = lấy từ path của URL (như socket.io-client), không có thì `/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
+    /// Payload auth (JSON) gửi lúc kết nối namespace.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth: String,
+    /// Tên event soạn sẵn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub event: String,
+    /// Tham số của event: JSON hợp lệ gửi như JSON, còn lại gửi như chuỗi; rỗng = không tham số.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    /// Emit có chờ ack.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ack: bool,
+}
+
+impl RequestSpec {
+    pub fn is_socketio(&self) -> bool {
+        self.method.trim().eq_ignore_ascii_case(SOCKET_IO)
+    }
 }
 
 fn default_method() -> String {
@@ -147,6 +183,7 @@ impl Default for RequestSpec {
             auth: None,
             body_kind: None,
             form: Vec::new(),
+            socketio: None,
         }
     }
 }

@@ -1,10 +1,13 @@
 //! Trạng thái và hành động của giao diện, không phụ thuộc egui để test được không cần màn hình.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use rest_tool_core::{
     Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
-    RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
+    RequestSpec, ResponseData, SOCKET_IO, SioCommand, SioEvent, SocketIoSpec, Variable, parse_curl,
+    prepare, to_curl,
 };
 
 use rest_tool_core::exchange::{self, Format};
@@ -30,7 +33,14 @@ pub const MAX_BODY_DISPLAY: usize = 512 * 1024;
 /// Chỉ format đẹp JSON khi body nhỏ hơn mức này (parse JSON tốn RAM tạm thời).
 pub const MAX_PRETTY_JSON: usize = 2 * 1024 * 1024;
 
-pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+pub const METHODS: [&str; 8] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", SOCKET_IO,
+];
+
+/// Log Socket.IO giữ tối đa chừng này dòng (dòng cũ nhất bị bỏ).
+pub const MAX_SIO_LINES: usize = 200;
+/// Nội dung một dòng log dài hơn mức này chỉ giữ phần đầu.
+pub const MAX_SIO_TEXT: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeaderRow {
@@ -72,6 +82,8 @@ pub struct Editor {
     pub token: String,
     pub body_kind: BodyKind,
     pub form: Vec<FormRow>,
+    /// Cấu hình Socket.IO (dùng khi method là SOCKET.IO).
+    pub sio: SocketIoSpec,
 }
 
 impl Default for Editor {
@@ -87,6 +99,7 @@ impl Default for Editor {
             token: String::new(),
             body_kind: BodyKind::None,
             form: Vec::new(),
+            sio: SocketIoSpec::default(),
         }
     }
 }
@@ -126,7 +139,12 @@ impl Editor {
                     file: f.file,
                 })
                 .collect(),
+            sio: spec.socketio.as_deref().cloned().unwrap_or_default(),
         }
+    }
+
+    pub fn is_socketio(&self) -> bool {
+        self.method.eq_ignore_ascii_case(SOCKET_IO)
     }
 
     /// Header tắt hoặc không có tên bị bỏ; body rỗng nghĩa là không có body.
@@ -160,6 +178,7 @@ impl Editor {
                     enabled: f.enabled,
                 })
                 .collect(),
+            socketio: self.is_socketio().then(|| Box::new(self.sio.clone())),
         }
     }
 
@@ -523,6 +542,78 @@ impl EnvDraft {
     }
 }
 
+/// Loại dòng trong log Socket.IO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SioDir {
+    /// Server gửi tới (event, ack).
+    In,
+    /// Đã gửi đi (emit).
+    Out,
+    /// Trạng thái kết nối, thông tin.
+    Info,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SioLine {
+    /// Mili giây kể từ lúc bấm Kết nối.
+    pub at_ms: u64,
+    pub dir: SioDir,
+    pub title: String,
+    /// JSON tham số (đã định dạng nếu được) hoặc chữ; có thể rỗng.
+    pub body: String,
+}
+
+/// Kết nối Socket.IO của giao diện (một kết nối một lúc) và log của nó.
+#[derive(Debug, Default)]
+pub struct SioState {
+    /// Id kết nối đang mở hoặc đang mở dở; sự kiện của id khác bị bỏ qua.
+    pub conn: Option<u64>,
+    /// Đã vào namespace (emit được).
+    pub connected: bool,
+    /// Request sở hữu kết nối (None = request nháp).
+    pub owner: Option<ItemId>,
+    pub log: VecDeque<SioLine>,
+    /// Số dòng đã bị bỏ vì vượt `MAX_SIO_LINES`.
+    pub dropped: usize,
+    started: Option<Instant>,
+}
+
+impl SioState {
+    pub fn push(&mut self, dir: SioDir, title: impl Into<String>, body: &str) {
+        let at_ms = self.started.map_or(0, |t| t.elapsed().as_millis() as u64);
+        let mut body = if body.len() <= MAX_SIO_TEXT {
+            crate::json::pretty(body).unwrap_or_else(|| body.to_string())
+        } else {
+            let cut = body.floor_char_boundary(MAX_SIO_TEXT);
+            format!("{}… (cắt, tổng {} byte)", &body[..cut], body.len())
+        };
+        body.shrink_to_fit();
+        if self.log.len() >= MAX_SIO_LINES {
+            self.log.pop_front();
+            self.dropped += 1;
+        }
+        self.log.push_back(SioLine {
+            at_ms,
+            dir,
+            title: title.into(),
+            body,
+        });
+    }
+
+    pub fn clear(&mut self) {
+        self.log = VecDeque::new();
+        self.dropped = 0;
+    }
+}
+
+/// Việc Socket.IO chờ App chuyển cho worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SioOut {
+    Connect(u64, RequestSpec),
+    Command(u64, SioCommand),
+}
+
 pub struct AppState {
     pub collection_path: PathBuf,
     pub collection: Collection,
@@ -551,6 +642,10 @@ pub struct AppState {
     pub pick_requests: Vec<PickTarget>,
     /// Hộp thoại chọn file đang mở cho mục nào (chỉ mở một hộp thoại một lúc).
     pub picking: Option<PickTarget>,
+    /// Kết nối Socket.IO và log.
+    pub sio: SioState,
+    /// Việc Socket.IO chờ App chuyển cho worker.
+    pub sio_outbox: Vec<SioOut>,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -575,6 +670,8 @@ impl AppState {
             response_gen: 0,
             pick_requests: Vec::new(),
             picking: None,
+            sio: SioState::default(),
+            sio_outbox: Vec::new(),
             in_flight: None,
             next_job: 1,
         }
@@ -655,6 +752,9 @@ impl AppState {
     // --- Chọn và sửa ----------------------------------------------------------------
 
     pub fn select(&mut self, id: ItemId) {
+        if self.sio.owner != Some(id) {
+            self.sio_stop();
+        }
         if let Some(r) = self.collection.request(id) {
             self.editor = Editor::from_spec(&r.name, &r.spec);
             self.selected = Some(id);
@@ -672,6 +772,7 @@ impl AppState {
     }
 
     fn clear_selection(&mut self) {
+        self.sio_stop();
         self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
@@ -701,6 +802,10 @@ impl AppState {
             self.dirty = true;
             self.selected = Some(id);
             self.editor.name = name;
+            // Kết nối của request nháp đi theo request vừa lưu.
+            if self.sio.conn.is_some() && self.sio.owner.is_none() {
+                self.sio.owner = Some(id);
+            }
         }
     }
 
@@ -843,6 +948,15 @@ impl AppState {
     }
 
     pub fn send(&mut self) {
+        // Socket.IO: Ctrl+Enter kết nối, đã kết nối thì emit.
+        if self.editor.is_socketio() {
+            if self.sio.connected {
+                self.sio_emit();
+            } else if self.sio.conn.is_none() {
+                self.sio_connect();
+            }
+            return;
+        }
         if self.in_flight.is_some() {
             return;
         }
@@ -878,6 +992,128 @@ impl AppState {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
         };
+    }
+
+    // --- Socket.IO ----------------------------------------------------------------------
+
+    /// Mở kết nối Socket.IO theo request đang sửa (kết nối cũ, nếu có, bị thay).
+    pub fn sio_connect(&mut self) {
+        let spec = self.editor.to_spec();
+        if spec.url.is_empty() {
+            self.error("Chưa nhập URL");
+            return;
+        }
+        let (spec, missing) = self.collection.resolve(spec);
+        if !missing.is_empty() {
+            let env = self.collection.active_env.as_deref().unwrap_or("chưa chọn");
+            self.error(format!(
+                "Thiếu biến: {} (môi trường: {env})",
+                missing.join(", ")
+            ));
+        }
+        let id = self.next_job;
+        self.next_job += 1;
+        self.sio.clear();
+        self.sio.started = Some(Instant::now());
+        self.sio.conn = Some(id);
+        self.sio.connected = false;
+        self.sio.owner = self.selected;
+        self.sio
+            .push(SioDir::Info, format!("Đang kết nối {}", spec.url), "");
+        self.sio_outbox.push(SioOut::Connect(id, spec));
+    }
+
+    /// Xin ngắt kết nối; trạng thái đổi khi worker báo đã đóng.
+    pub fn sio_disconnect(&mut self) {
+        if let Some(id) = self.sio.conn {
+            self.sio_outbox
+                .push(SioOut::Command(id, SioCommand::Disconnect));
+        }
+    }
+
+    /// Ngắt ngay (đổi sang request khác): không chờ worker, bỏ log.
+    fn sio_stop(&mut self) {
+        self.sio_disconnect();
+        self.sio.conn = None;
+        self.sio.connected = false;
+        self.sio.owner = None;
+        self.sio.clear();
+    }
+
+    /// Emit event đang soạn (biến `{{...}}` được thay lúc gửi).
+    pub fn sio_emit(&mut self) {
+        let Some(id) = self.sio.conn.filter(|_| self.sio.connected) else {
+            self.error("Chưa kết nối Socket.IO");
+            return;
+        };
+        let mut missing = Vec::new();
+        let vars = self.collection.variables();
+        let sub =
+            |t: &str, m: &mut Vec<String>| rest_tool_core::env::substitute(t, vars, m).into_owned();
+        let event = sub(self.editor.sio.event.trim(), &mut missing);
+        let message = sub(&self.editor.sio.message, &mut missing);
+        if event.is_empty() {
+            self.error("Chưa nhập tên event");
+            return;
+        }
+        if !missing.is_empty() {
+            self.error(format!("Thiếu biến: {}", missing.join(", ")));
+        }
+        self.sio_outbox.push(SioOut::Command(
+            id,
+            SioCommand::Emit {
+                event,
+                message,
+                ack: self.editor.sio.ack,
+            },
+        ));
+    }
+
+    /// Nhận sự kiện từ worker. Sự kiện của kết nối cũ bị bỏ qua.
+    pub fn receive_sio(&mut self, id: u64, event: SioEvent) {
+        if self.sio.conn != Some(id) {
+            return;
+        }
+        let log = &mut self.sio;
+        match event {
+            SioEvent::Connected { namespace, sid } => {
+                log.connected = true;
+                log.push(
+                    SioDir::Info,
+                    format!("Đã kết nối namespace {namespace}"),
+                    &format!("sid: {sid}"),
+                );
+            }
+            SioEvent::ConnectError(e) => {
+                log.push(SioDir::Error, "Server từ chối kết nối (connect_error)", &e)
+            }
+            SioEvent::Event { name, args, ack_id } => {
+                let title = match ack_id {
+                    Some(a) => format!("{name}  (server chờ ack #{a})"),
+                    None => name,
+                };
+                log.push(SioDir::In, title, &args);
+            }
+            SioEvent::Ack { id, args } => log.push(SioDir::In, format!("ack #{id}"), &args),
+            SioEvent::Sent { name, args, ack_id } => {
+                let title = match ack_id {
+                    Some(a) => format!("{name}  (chờ ack #{a})"),
+                    None => name,
+                };
+                log.push(SioDir::Out, title, &args);
+            }
+            SioEvent::Notice(n) => log.push(SioDir::Info, n, ""),
+            SioEvent::Closed(reason) => {
+                let dir = if log.connected || reason == "đã ngắt kết nối" {
+                    SioDir::Info
+                } else {
+                    SioDir::Error
+                };
+                log.push(dir, format!("Đã đóng: {reason}"), "");
+                log.conn = None;
+                log.connected = false;
+            }
+        }
     }
 
     // --- Môi trường -------------------------------------------------------------------
@@ -1754,5 +1990,233 @@ mod tests {
         assert_eq!(Settings::parse(&s.to_json()), s);
         assert_eq!(Settings::parse("không phải json"), Settings::default());
         assert_eq!(Settings::parse("{}"), Settings::default());
+    }
+
+    fn sio_state() -> (AppState, ItemId, ItemId) {
+        let mut c = Collection::new("T");
+        c.add_environment("Dev").unwrap();
+        let dev = c.environment_mut("Dev").unwrap();
+        dev.set("host", "http://h:1");
+        dev.set("who", "An");
+        c.active_env = Some("Dev".into());
+        let chat = c
+            .add_request(
+                None,
+                "Chat",
+                RequestSpec {
+                    method: SOCKET_IO.into(),
+                    url: "{{host}}".into(),
+                    socketio: Some(Box::new(SocketIoSpec {
+                        namespace: "/chat".into(),
+                        event: "say".into(),
+                        message: r#"{"from":"{{who}}"}"#.into(),
+                        ack: true,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ping = c
+            .add_request(None, "Ping", RequestSpec::get("http://h/ping"))
+            .unwrap();
+        (AppState::new(PathBuf::from("t.json"), c), chat, ping)
+    }
+
+    #[test]
+    fn editor_keeps_socketio_config_only_for_socketio_method() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        assert!(s.editor.is_socketio());
+        assert_eq!(s.editor.sio.namespace, "/chat");
+        assert_eq!(
+            s.editor.to_spec().socketio,
+            s.collection.request(chat).unwrap().spec.socketio
+        );
+
+        s.editor.sio.event = "khác".into();
+        s.commit_editor();
+        assert!(s.dirty);
+        let saved = &s.collection.request(chat).unwrap().spec;
+        assert_eq!(saved.socketio.as_ref().unwrap().event, "khác");
+
+        s.editor.method = "GET".into();
+        assert_eq!(s.editor.to_spec().socketio, None);
+    }
+
+    #[test]
+    fn socketio_connect_emit_receive_and_close() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+
+        // Ctrl+Enter (send) với request Socket.IO: kết nối, không gửi HTTP.
+        s.send();
+        assert!(s.outbox.is_empty());
+        let SioOut::Connect(id, spec) = s.sio_outbox.remove(0) else {
+            panic!("phải là Connect")
+        };
+        assert_eq!(spec.url, "http://h:1", "biến đã được thay");
+        assert_eq!(s.sio.conn, Some(id));
+        assert_eq!(s.sio.owner, Some(chat));
+        s.send(); // đang kết nối dở: không làm gì
+        assert!(s.sio_outbox.is_empty());
+
+        s.receive_sio(
+            id,
+            SioEvent::Connected {
+                namespace: "/chat".into(),
+                sid: "abc".into(),
+            },
+        );
+        assert!(s.sio.connected);
+
+        // Đã kết nối: send = emit event đang soạn, biến thay lúc emit.
+        s.send();
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(
+                id,
+                SioCommand::Emit {
+                    event: "say".into(),
+                    message: r#"{"from":"An"}"#.into(),
+                    ack: true,
+                }
+            )
+        );
+
+        s.receive_sio(
+            id,
+            SioEvent::Sent {
+                name: "say".into(),
+                args: r#"{"from":"An"}"#.into(),
+                ack_id: Some(0),
+            },
+        );
+        s.receive_sio(
+            id,
+            SioEvent::Ack {
+                id: 0,
+                args: r#"{"ok":true}"#.into(),
+            },
+        );
+        s.receive_sio(
+            id,
+            SioEvent::Event {
+                name: "news".into(),
+                args: "\"x\"".into(),
+                ack_id: None,
+            },
+        );
+        // Sự kiện của kết nối khác bị bỏ qua.
+        s.receive_sio(id + 1, SioEvent::Notice("cũ".into()));
+        let dirs: Vec<SioDir> = s.sio.log.iter().map(|l| l.dir).collect();
+        assert_eq!(
+            dirs,
+            [
+                SioDir::Info,
+                SioDir::Info,
+                SioDir::Out,
+                SioDir::In,
+                SioDir::In
+            ]
+        );
+        assert_eq!(s.sio.log[2].title, "say  (chờ ack #0)");
+        assert_eq!(
+            s.sio.log[3].body, "{\n  \"ok\": true\n}",
+            "JSON được định dạng"
+        );
+
+        s.sio_disconnect();
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(id, SioCommand::Disconnect)
+        );
+        s.receive_sio(id, SioEvent::Closed("đã ngắt kết nối".into()));
+        assert_eq!(s.sio.conn, None);
+        assert!(!s.sio.connected);
+        assert_eq!(s.sio.log.back().unwrap().dir, SioDir::Info);
+    }
+
+    #[test]
+    fn emit_needs_connection_and_event_name() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        s.sio_emit();
+        assert!(s.sio_outbox.is_empty());
+        assert!(s.status.take().unwrap().is_error);
+
+        s.sio_connect();
+        let SioOut::Connect(id, _) = s.sio_outbox.remove(0) else {
+            panic!()
+        };
+        s.receive_sio(
+            id,
+            SioEvent::Connected {
+                namespace: "/".into(),
+                sid: String::new(),
+            },
+        );
+        s.editor.sio.event = "  ".into();
+        s.sio_emit();
+        assert!(s.sio_outbox.is_empty());
+        assert!(s.status.unwrap().is_error);
+    }
+
+    #[test]
+    fn selecting_another_request_disconnects_and_clears_log() {
+        let (mut s, chat, ping) = sio_state();
+        s.select(chat);
+        s.sio_connect();
+        let SioOut::Connect(id, _) = s.sio_outbox.remove(0) else {
+            panic!()
+        };
+        s.select(chat); // chọn lại chính nó: giữ kết nối
+        assert_eq!(s.sio.conn, Some(id));
+        assert!(s.sio_outbox.is_empty());
+
+        s.select(ping);
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(id, SioCommand::Disconnect)
+        );
+        assert_eq!(s.sio.conn, None);
+        assert!(s.sio.log.is_empty());
+        // Sự kiện đến muộn của kết nối đã bỏ không làm gì.
+        s.receive_sio(id, SioEvent::Closed("x".into()));
+        assert!(s.sio.log.is_empty());
+    }
+
+    #[test]
+    fn connect_error_and_unexpected_close_are_errors() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        s.sio_connect();
+        let SioOut::Connect(id, _) = s.sio_outbox.remove(0) else {
+            panic!()
+        };
+        s.receive_sio(id, SioEvent::ConnectError("unauthorized".into()));
+        s.receive_sio(id, SioEvent::Closed("server từ chối namespace".into()));
+        let last: Vec<SioDir> = s.sio.log.iter().skip(1).map(|l| l.dir).collect();
+        assert_eq!(last, [SioDir::Error, SioDir::Error]);
+        assert_eq!(s.sio.log[1].body, "unauthorized");
+    }
+
+    #[test]
+    fn sio_log_is_capped_in_lines_and_size() {
+        let mut log = SioState::default();
+        for i in 0..MAX_SIO_LINES + 5 {
+            log.push(SioDir::In, format!("e{i}"), "");
+        }
+        assert_eq!(log.log.len(), MAX_SIO_LINES);
+        assert_eq!(log.dropped, 5);
+        assert_eq!(log.log[0].title, "e5");
+
+        let big = "ạ".repeat(MAX_SIO_TEXT);
+        log.push(SioDir::In, "big", &big);
+        let body = &log.log.back().unwrap().body;
+        assert!(body.len() < MAX_SIO_TEXT + 100, "{}", body.len());
+        assert!(body.ends_with(&format!("(cắt, tổng {} byte)", big.len())));
+        log.clear();
+        assert!(log.log.is_empty() && log.dropped == 0);
     }
 }

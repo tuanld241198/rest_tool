@@ -3,6 +3,12 @@
 //! Server chạy trên một thread riêng với runtime riêng, nên dùng được cả
 //! trong test async lẫn test đồng bộ (ví dụ test chạy binary CLI).
 
+mod sio;
+mod ws;
+
+pub use sio::{SioServer, socketio_server};
+pub use ws::{WsServer, ws_server};
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;

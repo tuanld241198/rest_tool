@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use rest_tool_core::env::{self, Variable};
+use rest_tool_core::exchange::{self, Format};
 use rest_tool_core::{Collection, HttpClient, Item, RequestSpec, parse_curl, to_curl};
 use serde_json::{Value, json};
 
@@ -62,6 +63,25 @@ pub enum ColCmd {
         #[arg(long = "var")]
         vars: Vec<String>,
     },
+    /// Xuất collection ra file định dạng json / xml / postman (ghi đè file đích)
+    Export {
+        file: String,
+        out: String,
+        #[arg(long, default_value = "json", value_parser = parse_format)]
+        format: Format,
+    },
+    /// Nhập file json / xml / postman. File collection chưa có thì tạo mới từ file nhập;
+    /// đã có thì thêm thành một thư mục mới (trong `--into`, mặc định gốc)
+    Import {
+        file: String,
+        src: String,
+        /// Bỏ trống để tự nhận diện
+        #[arg(long, value_parser = parse_format)]
+        format: Option<Format>,
+        /// Thư mục đích trong collection, ví dụ `Users/Admin`
+        #[arg(long)]
+        into: Option<String>,
+    },
     /// Cấu hình môi trường và biến (`{{tên}}`)
     Env {
         #[command(subcommand)]
@@ -92,6 +112,10 @@ pub enum EnvCmd {
     },
     /// Chọn môi trường đang dùng; bỏ trống tên để không dùng môi trường nào
     Use { file: String, name: Option<String> },
+}
+
+fn parse_format(raw: &str) -> Result<Format, String> {
+    Format::parse(raw).ok_or_else(|| format!("định dạng '{raw}' không hỗ trợ (json, xml, postman)"))
 }
 
 fn parse_var(raw: &str) -> Result<Variable> {
@@ -327,6 +351,43 @@ pub async fn run(cmd: ColCmd) -> Result<()> {
             }
             let resp = HttpClient::new()?.execute(&spec).await?;
             serde_json::to_value(resp)?
+        }
+        ColCmd::Export { file, out, format } => {
+            let col = load(&file)?;
+            let warnings = exchange::export_to_file(&col, format, Path::new(&out))?;
+            json!({ "exported": out, "format": format.name(), "warnings": warnings })
+        }
+        ColCmd::Import {
+            file,
+            src,
+            format,
+            into,
+        } => {
+            let imported = exchange::import_file(Path::new(&src), format)?;
+            let name = imported.collection.name.clone();
+            let requests = imported.collection.request_count();
+            if Path::new(&file).exists() {
+                let mut col = load(&file)?;
+                let parent = match into.as_deref().map(split_path) {
+                    Some(parts) if !parts.is_empty() => col.ensure_folder_path(&parts)?,
+                    _ => None,
+                };
+                let id = col.merge(imported.collection, parent)?;
+                save(&col, &file)?;
+                json!({
+                    "imported": name, "requests": requests, "id": id,
+                    "path": col.path_of(id), "warnings": imported.warnings,
+                })
+            } else {
+                if into.is_some() {
+                    bail!("--into chỉ dùng khi file collection đã có");
+                }
+                save(&imported.collection, &file)?;
+                json!({
+                    "imported": name, "requests": requests, "created": file,
+                    "warnings": imported.warnings,
+                })
+            }
         }
         ColCmd::Env { cmd } => run_env(cmd)?,
     };

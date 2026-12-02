@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, Event, FontId, Frame, Id, Key, Margin, RichText, ScrollArea,
     Sense, TextEdit, Ui, vec2,
 };
+use rest_tool_core::exchange::Format;
 use rest_tool_core::{BodyKind, Item, ItemId, ProxyMode, ProxySettings, Variable};
 
 use crate::vars::VarHit;
@@ -61,7 +62,7 @@ impl App {
             }
             let filter = match target {
                 PickTarget::Collection => file_dialog::Filter::Json,
-                PickTarget::FormRow(_) => file_dialog::Filter::Any,
+                PickTarget::FormRow(_) | PickTarget::Import => file_dialog::Filter::Any,
             };
             let ctx = ctx.clone();
             let rx = file_dialog::pick_file(filter, move || ctx.request_repaint());
@@ -291,6 +292,26 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
                 s.dark_mode = !s.dark_mode;
                 theme::apply(ui.ctx(), s.dark_mode);
                 config::save_dark_mode(s.dark_mode);
+            }
+            if ui
+                .button("Export…")
+                .on_hover_text("Xuất collection ra JSON / XML / Postman")
+                .clicked()
+            {
+                s.dialog = Some(Dialog::ExportCollection {
+                    path: s.export_path(Format::Xml),
+                    format: Format::Xml,
+                });
+            }
+            if ui
+                .button("Import…")
+                .on_hover_text("Nhập file JSON / XML / Postman thành thư mục mới")
+                .clicked()
+            {
+                s.dialog = Some(Dialog::ImportCollection {
+                    path: String::new(),
+                    format: None,
+                });
             }
             if ui.button("Import cURL").clicked() {
                 s.dialog = Some(Dialog::ImportCurl {
@@ -1505,6 +1526,8 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
         Dialog::Rename { .. } => "Đổi tên",
         Dialog::ImportCurl { .. } => "Import cURL",
         Dialog::OpenCollection { .. } => "Mở collection",
+        Dialog::ImportCollection { .. } => "Import collection",
+        Dialog::ExportCollection { .. } => "Export collection",
         Dialog::ConfirmDelete { .. } => "Xoá",
         Dialog::Environments(_) => "Môi trường",
         Dialog::Settings(_) => "Cài đặt",
@@ -1513,7 +1536,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     let mut keep = true;
     let mut ok = false;
     let can_pick = s.picking.is_none();
-    let mut pick = false;
+    let mut pick = None;
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -1543,9 +1566,61 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                                 .on_hover_text("Mở hộp thoại chọn file .json")
                                 .clicked()
                         {
-                            pick = true;
+                            pick = Some(PickTarget::Collection);
                         }
                     });
+                }
+                Dialog::ImportCollection { path, format } => {
+                    ui.label("Nhập file vào collection đang mở, thành một thư mục mới ở gốc.");
+                    ui.horizontal(|ui| {
+                        ui.label("Định dạng");
+                        ui.radio_value(format, None, "Tự nhận diện");
+                        for f in Format::ALL {
+                            ui.radio_value(format, Some(f), f.label());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            TextEdit::singleline(path)
+                                .hint_text("Đường dẫn file .json / .xml")
+                                .desired_width(480.0),
+                        );
+                        ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                        if file_dialog::available()
+                            && ui
+                                .add_enabled(can_pick, egui::Button::new("Chọn file…"))
+                                .clicked()
+                        {
+                            pick = Some(PickTarget::Import);
+                        }
+                    });
+                }
+                Dialog::ExportCollection { path, format } => {
+                    ui.label(
+                        "Xuất collection đang mở (kể cả thay đổi chưa lưu). File đích bị ghi đè.",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Định dạng");
+                        for f in Format::ALL {
+                            let old = *format;
+                            if ui.radio_value(format, f, f.label()).changed() {
+                                // Đổi đuôi file theo định dạng nếu đường dẫn đang dùng đuôi cũ.
+                                if let Some(stem) = path.strip_suffix(old.extension()) {
+                                    *path = format!("{stem}{}", f.extension());
+                                }
+                            }
+                        }
+                    });
+                    let r = ui.add(TextEdit::singleline(path).desired_width(560.0));
+                    ok |= enter && r.lost_focus() && !path.trim().is_empty();
+                    if *format == Format::Postman {
+                        ui.label(
+                            RichText::new(
+                                "Postman: chỉ xuất biến của môi trường đang dùng, bỏ timeout.",
+                            )
+                            .small(),
+                        );
+                    }
                 }
                 Dialog::ImportCurl { text } => {
                     ui.label("Dán lệnh curl (bash hoặc cmd của Chrome):");
@@ -1575,8 +1650,8 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     if !keep {
         return;
     }
-    if pick {
-        s.request_pick(PickTarget::Collection);
+    if let Some(target) = pick {
+        s.request_pick(target);
     }
     // Bấm OK: thực hiện; hộp thoại còn mở (Some) nếu dữ liệu chưa hợp lệ.
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
@@ -1661,6 +1736,16 @@ fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
             let p = Path::new(path.trim());
             if s.switch_collection(p) {
                 config::remember(p);
+            }
+        }
+        Dialog::ImportCollection { path, format } if !path.trim().is_empty() => {
+            if !s.import_from(Path::new(path.trim()), format) {
+                return Some(Dialog::ImportCollection { path, format });
+            }
+        }
+        Dialog::ExportCollection { path, format } if !path.trim().is_empty() => {
+            if !s.export_to(Path::new(path.trim()), format) {
+                return Some(Dialog::ExportCollection { path, format });
             }
         }
         Dialog::ConfirmDelete { id, .. } => s.delete(id),
@@ -1775,6 +1860,14 @@ mod tests {
             },
             Dialog::OpenCollection {
                 path: "a.json".into(),
+            },
+            Dialog::ImportCollection {
+                path: String::new(),
+                format: None,
+            },
+            Dialog::ExportCollection {
+                path: "x.xml".into(),
+                format: Format::Postman,
             },
             Dialog::ConfirmDelete {
                 id,

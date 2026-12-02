@@ -348,12 +348,48 @@ fn col_export_import_three_formats() {
     let before = std::fs::read_to_string(&f).unwrap();
     let (success, _) = rt_status(&["col", "export", &f, &xml, "--format", "yaml"]);
     assert!(!success);
+    let (success, err) = rt_status(&["col", "export", &f, &xml, "--format", "yaak"]);
+    assert!(!success);
+    assert!(err.contains("chỉ nhập"), "{err}");
     let broken = dir.join("hong.xml");
     std::fs::write(&broken, "<collection><request name='a'></collection>").unwrap();
     let (success, v) = rt(&["col", "import", &f, &broken.to_string_lossy()]);
     assert!(!success);
     assert!(v["error"].as_str().unwrap().contains("XML"), "{v}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), before);
+}
+
+#[test]
+fn col_import_yaak() {
+    let f = temp_file("yaak");
+    let src = std::path::Path::new(&f).with_file_name("yaak.ott.json");
+    std::fs::write(
+        &src,
+        r#"{"yaakSchema": 4, "resources": {
+          "workspaces": [{"id": "w", "name": "ott"}],
+          "environments": [{"workspaceId": "w", "name": "Base", "base": true,
+                            "variables": [{"name": "host", "value": "http://h"}]}],
+          "folders": [{"id": "f", "workspaceId": "w", "name": "svc"}],
+          "httpRequests": [{"workspaceId": "w", "folderId": "f", "name": "get",
+                            "method": "GET", "url": "${[ host ]}/x"}],
+          "websocketRequests": [{"id": "ws"}]}}"#,
+    )
+    .unwrap();
+    let src = src.to_string_lossy().into_owned();
+    for args in [vec![], vec!["--format", "yaak"]] {
+        let _ = std::fs::remove_file(&f);
+        let mut cmd = vec!["col", "import", &f, &src];
+        cmd.extend(args);
+        let i = ok(&cmd);
+        assert_eq!(i["imported"], "ott");
+        assert_eq!(i["requests"], 1);
+        assert!(
+            i["warnings"][0].as_str().unwrap().contains("websocket"),
+            "{i}"
+        );
+        let show = ok(&["col", "show", &f, "svc/get"]);
+        assert_eq!(show["request"]["url"], "{{host}}/x");
+    }
 }
 
 /// Chỉ lấy mã thoát (lỗi tham số của clap không in JSON).

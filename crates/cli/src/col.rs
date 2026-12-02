@@ -67,10 +67,10 @@ pub enum ColCmd {
     Export {
         file: String,
         out: String,
-        #[arg(long, default_value = "json", value_parser = parse_format)]
+        #[arg(long, default_value = "json", value_parser = parse_export_format)]
         format: Format,
     },
-    /// Nhập file json / xml / postman. File collection chưa có thì tạo mới từ file nhập;
+    /// Nhập file json / xml / postman / yaak. File collection chưa có thì tạo mới từ file nhập;
     /// đã có thì thêm thành một thư mục mới (trong `--into`, mặc định gốc)
     Import {
         file: String,
@@ -115,7 +115,18 @@ pub enum EnvCmd {
 }
 
 fn parse_format(raw: &str) -> Result<Format, String> {
-    Format::parse(raw).ok_or_else(|| format!("định dạng '{raw}' không hỗ trợ (json, xml, postman)"))
+    Format::parse(raw)
+        .ok_or_else(|| format!("định dạng '{raw}' không hỗ trợ (json, xml, postman, yaak)"))
+}
+
+fn parse_export_format(raw: &str) -> Result<Format, String> {
+    let f = parse_format(raw)?;
+    if !f.can_export() {
+        return Err(format!(
+            "định dạng '{raw}' chỉ nhập được, không xuất được (json, xml, postman)"
+        ));
+    }
+    Ok(f)
 }
 
 fn parse_var(raw: &str) -> Result<Variable> {

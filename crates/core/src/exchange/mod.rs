@@ -1,5 +1,5 @@
 //! Export / import collection (task 013): JSON (định dạng gốc), XML (định dạng XML riêng của
-//! rest_tool) và Postman Collection v2.1.
+//! rest_tool) và Postman Collection v2.1. Import thêm file export của Yaak (task 014, chỉ nhập).
 //!
 //! RAM: export ghi thẳng ra một `String` từ collection đang có (không tạo cây trung gian chép
 //! body). Import tạo cây tạm của định dạng nguồn rồi chuyển *bằng move* sang `Collection`;
@@ -7,6 +7,7 @@
 
 mod postman;
 mod xml;
+mod yaak;
 
 use std::path::Path;
 
@@ -25,10 +26,19 @@ pub enum Format {
     Xml,
     /// Postman Collection v2.1 (đọc được cả v2.0).
     Postman,
+    /// File export của Yaak (`yaakSchema` 4). Chỉ nhập.
+    Yaak,
 }
 
 impl Format {
+    /// Định dạng xuất được.
     pub const ALL: [Format; 3] = [Format::Json, Format::Xml, Format::Postman];
+    /// Định dạng nhập được.
+    pub const IMPORT: [Format; 4] = [Format::Json, Format::Xml, Format::Postman, Format::Yaak];
+
+    pub fn can_export(self) -> bool {
+        Self::ALL.contains(&self)
+    }
 
     /// Tên dùng trong CLI (`--format`).
     pub fn name(self) -> &'static str {
@@ -36,6 +46,7 @@ impl Format {
             Format::Json => "json",
             Format::Xml => "xml",
             Format::Postman => "postman",
+            Format::Yaak => "yaak",
         }
     }
 
@@ -45,6 +56,7 @@ impl Format {
             Format::Json => "JSON (rest_tool)",
             Format::Xml => "XML",
             Format::Postman => "Postman v2.1",
+            Format::Yaak => "Yaak",
         }
     }
 
@@ -54,17 +66,19 @@ impl Format {
             Format::Json => ".json",
             Format::Xml => ".xml",
             Format::Postman => ".postman_collection.json",
+            Format::Yaak => ".json",
         }
     }
 
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL
+        Self::IMPORT
             .into_iter()
             .find(|f| f.name().eq_ignore_ascii_case(name.trim()))
     }
 
     /// Đoán định dạng từ nội dung: bắt đầu bằng `<` là XML; JSON có `info` ở gốc là Postman,
-    /// còn lại là JSON của rest_tool. Không dựng cây JSON (bỏ qua giá trị bằng `IgnoredAny`).
+    /// có `yaakSchema` hoặc `resources` ở gốc là Yaak, còn lại là JSON của rest_tool.
+    /// Không dựng cây JSON (bỏ qua giá trị bằng `IgnoredAny`).
     pub fn detect(text: &str) -> Self {
         let t = strip_bom(text).trim_start();
         if t.starts_with('<') {
@@ -73,9 +87,19 @@ impl Format {
         #[derive(Deserialize)]
         struct Probe {
             info: Option<IgnoredAny>,
+            #[serde(rename = "yaakSchema")]
+            yaak_schema: Option<IgnoredAny>,
+            resources: Option<IgnoredAny>,
         }
         match serde_json::from_str::<Probe>(t) {
-            Ok(Probe { info: Some(_) }) => Format::Postman,
+            Ok(Probe { info: Some(_), .. }) => Format::Postman,
+            Ok(Probe {
+                yaak_schema: Some(_),
+                ..
+            })
+            | Ok(Probe {
+                resources: Some(_), ..
+            }) => Format::Yaak,
             _ => Format::Json,
         }
     }
@@ -87,6 +111,10 @@ pub enum ExchangeError {
     Xml { line: usize, msg: String },
     #[error("file Postman không hợp lệ: {0}")]
     Postman(String),
+    #[error("file Yaak không hợp lệ: {0}")]
+    Yaak(String),
+    #[error("không xuất được sang định dạng {0} (chỉ hỗ trợ nhập)")]
+    ExportUnsupported(&'static str),
     #[error(transparent)]
     Collection(#[from] CollectionError),
 }
@@ -105,8 +133,9 @@ pub struct Imported {
     pub warnings: Vec<String>,
 }
 
-pub fn export(col: &Collection, format: Format) -> Exported {
-    match format {
+/// Lỗi chỉ khi định dạng không xuất được (`Format::can_export`).
+pub fn export(col: &Collection, format: Format) -> Result<Exported, ExchangeError> {
+    Ok(match format {
         Format::Json => Exported {
             text: col.to_json(),
             warnings: Vec::new(),
@@ -116,7 +145,8 @@ pub fn export(col: &Collection, format: Format) -> Exported {
             warnings: Vec::new(),
         },
         Format::Postman => postman::write(col),
-    }
+        Format::Yaak => return Err(ExchangeError::ExportUnsupported(format.name())),
+    })
 }
 
 /// Đọc collection từ nội dung file. `format` = None: tự nhận diện (`Format::detect`).
@@ -129,6 +159,7 @@ pub fn import(text: &str, format: Option<Format>) -> Result<Imported, ExchangeEr
         }),
         Format::Xml => xml::read(text),
         Format::Postman => postman::read(text),
+        Format::Yaak => yaak::read(text),
     }
 }
 
@@ -138,7 +169,7 @@ pub fn export_to_file(
     format: Format,
     path: &Path,
 ) -> Result<Vec<String>, ExchangeError> {
-    let out = export(col, format);
+    let out = export(col, format)?;
     write_atomic(path, out.text.as_bytes(), || Ok(()))
         .map_err(|e| CollectionError::Io(format!("{}: {e}", path.display())))?;
     Ok(out.warnings)

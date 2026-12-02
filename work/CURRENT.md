@@ -1,10 +1,10 @@
 # Đang làm
 
 - Task: (không có)
-- Nhánh: (chưa có — tạo bằng /bat-dau)
+- Nhánh: claude/20261202-import-yaak (đã push, chờ người dùng tạo PR)
 - Trạng thái: idle
 - Cập nhật: 2026-12-02
-- Gốc: main @ <commit>
+- Gốc: dev @ 3ee0dc6
 
 ## Mục tiêu
 
@@ -32,6 +32,9 @@ Hoặc: "không đụng code Rust".)
 
 ## Verify gần nhất
 
+PASS 2026-12-02 (task 014)
+
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261202-export-import (report 013).
+Tạo PR cho nhánh `claude/20261202-import-yaak`:
+https://github.com/tuanld241198/rest_tool/compare/dev...claude/20261202-import-yaak?expand=1

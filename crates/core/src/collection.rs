@@ -345,6 +345,44 @@ impl Collection {
         Ok(())
     }
 
+    /// Thêm collection `other` thành một thư mục mới (tên = `other.name`) trong `parent`
+    /// (None = gốc) và trả về id thư mục đó. Mọi id bên trong được cấp lại cho khỏi trùng.
+    /// Môi trường cùng tên thì gộp biến (biến nhập vào thắng); chưa chọn môi trường nào thì
+    /// dùng môi trường đang chọn của `other`.
+    pub fn merge(
+        &mut self,
+        other: Collection,
+        parent: Option<ItemId>,
+    ) -> Result<ItemId, CollectionError> {
+        let mut next = self.next_id();
+        let folder_id = next;
+        next += 1;
+        let mut items = other.items;
+        renumber(&mut items, &mut next);
+        self.container_mut(parent)?.push(Item::Folder(Folder {
+            id: folder_id,
+            name: other.name,
+            items,
+        }));
+        for e in other.environments {
+            match self.environments.iter_mut().find(|x| x.name == e.name) {
+                Some(mine) => {
+                    for v in e.variables {
+                        match mine.variables.iter_mut().find(|x| x.name == v.name) {
+                            Some(old) => *old = v,
+                            None => mine.variables.push(v),
+                        }
+                    }
+                }
+                None => self.environments.push(e),
+            }
+        }
+        if self.active_env.is_none() {
+            self.active_env = other.active_env;
+        }
+        Ok(folder_id)
+    }
+
     fn next_id(&self) -> ItemId {
         let mut max = 0;
         self.walk(|_, i| max = max.max(i.id()));
@@ -376,7 +414,13 @@ impl Collection {
         }
         let col: Collection =
             serde_json::from_str(text).map_err(|e| CollectionError::Parse(e.to_string()))?;
+        col.validate()?;
+        Ok(col)
+    }
 
+    /// Kiểm tra bất biến của file: id không trùng, tên môi trường không trùng.
+    pub(crate) fn validate(&self) -> Result<(), CollectionError> {
+        let col = self;
         let mut seen = std::collections::HashSet::new();
         let mut dup = None;
         col.walk(|_, i| {
@@ -395,7 +439,7 @@ impl Collection {
                 )));
             }
         }
-        Ok(col)
+        Ok(())
     }
 
     pub fn to_json(&self) -> String {
@@ -415,8 +459,25 @@ impl Collection {
     }
 }
 
+/// Cấp id mới liên tiếp từ `next` cho cả cây (thứ tự hiển thị).
+pub(crate) fn renumber(items: &mut [Item], next: &mut ItemId) {
+    for item in items {
+        match item {
+            Item::Folder(f) => {
+                f.id = *next;
+                *next += 1;
+                renumber(&mut f.items, next);
+            }
+            Item::Request(r) => {
+                r.id = *next;
+                *next += 1;
+            }
+        }
+    }
+}
+
 /// `before_rename` cho phép test giả lập lỗi ngay trước bước đổi tên.
-fn write_atomic(
+pub(crate) fn write_atomic(
     path: &Path,
     data: &[u8],
     before_rename: impl FnOnce() -> io::Result<()>,

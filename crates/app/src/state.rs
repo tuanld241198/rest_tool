@@ -7,7 +7,23 @@ use rest_tool_core::{
     RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
 };
 
+use rest_tool_core::exchange::{self, Format};
+
 pub use crate::config::Settings;
+
+/// Thông báo kèm cảnh báo (tối đa 3, phần còn lại chỉ đếm) để vừa một dòng trạng thái.
+fn with_warnings(msg: String, warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        return msg;
+    }
+    let shown: Vec<&str> = warnings.iter().take(3).map(String::as_str).collect();
+    let more = warnings.len().saturating_sub(shown.len());
+    let mut out = format!("{msg} — cảnh báo: {}", shown.join("; "));
+    if more > 0 {
+        out.push_str(&format!(" (+{more})"));
+    }
+    out
+}
 
 /// Body lớn hơn mức này chỉ hiển thị phần đầu, để giao diện không giữ và vẽ chuỗi khổng lồ.
 pub const MAX_BODY_DISPLAY: usize = 512 * 1024;
@@ -380,6 +396,8 @@ pub enum PickTarget {
     FormRow(usize),
     /// Ô đường dẫn trong hộp thoại "Mở collection".
     Collection,
+    /// Ô đường dẫn trong hộp thoại "Import".
+    Import,
 }
 
 /// Hộp thoại đang mở.
@@ -402,6 +420,17 @@ pub enum Dialog {
     },
     OpenCollection {
         path: String,
+    },
+    /// Nhập file JSON/XML/Postman vào collection đang mở (thành thư mục mới).
+    /// `format` = None: tự nhận diện.
+    ImportCollection {
+        path: String,
+        format: Option<Format>,
+    },
+    /// Xuất collection đang mở (kể cả thay đổi chưa lưu) ra file.
+    ExportCollection {
+        path: String,
+        format: Format,
     },
     ConfirmDelete {
         id: ItemId,
@@ -705,6 +734,69 @@ impl AppState {
                 if let Some(Dialog::OpenCollection { path }) = &mut self.dialog {
                     *path = text;
                 }
+            }
+            PickTarget::Import => {
+                if let Some(Dialog::ImportCollection { path, .. }) = &mut self.dialog {
+                    *path = text;
+                }
+            }
+        }
+    }
+
+    // --- Export / import (task 013) ------------------------------------------------------
+
+    /// Đường dẫn gợi ý khi export: cạnh file collection, đổi đuôi theo định dạng.
+    pub fn export_path(&self, format: Format) -> String {
+        let p = &self.collection_path;
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "collection".into());
+        let stem = stem.strip_suffix(".postman_collection").unwrap_or(&stem);
+        p.with_file_name(format!("{stem}{}", format.extension()))
+            .display()
+            .to_string()
+    }
+
+    pub fn export_to(&mut self, path: &Path, format: Format) -> bool {
+        match exchange::export_to_file(&self.collection, format, path) {
+            Ok(warnings) => {
+                self.info(with_warnings(
+                    format!("Đã xuất {} ({})", path.display(), format.label()),
+                    &warnings,
+                ));
+                true
+            }
+            Err(e) => {
+                self.error(format!("Xuất thất bại: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Nhập file vào collection đang mở thành một thư mục mới ở gốc và chọn thư mục đó.
+    pub fn import_from(&mut self, path: &Path, format: Option<Format>) -> bool {
+        let imported = match exchange::import_file(path, format) {
+            Ok(i) => i,
+            Err(e) => {
+                self.error(format!("Không nhập được {}: {e}", path.display()));
+                return false;
+            }
+        };
+        let name = imported.collection.name.clone();
+        let requests = imported.collection.request_count();
+        match self.collection.merge(imported.collection, None) {
+            Ok(_) => {
+                self.dirty = true;
+                self.info(with_warnings(
+                    format!("Đã nhập \"{name}\" ({requests} request) thành thư mục mới"),
+                    &imported.warnings,
+                ));
+                true
+            }
+            Err(e) => {
+                self.error(format!("Không nhập được: {e}"));
+                false
             }
         }
     }
@@ -1539,6 +1631,60 @@ mod tests {
         s.apply_pick(PickTarget::FormRow(1), Some(PathBuf::from("y")));
         assert_eq!(s.picking, None);
         assert_eq!(s.editor.form.len(), 1);
+    }
+
+    #[test]
+    fn export_then_import_adds_folder_and_marks_dirty() {
+        let (mut s, ..) = state();
+        let dir = std::env::temp_dir().join(format!("rest_tool-gui-exch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.collection_path = dir.join("api.json");
+        let before = s.collection.request_count();
+
+        for f in Format::ALL {
+            let path = s.export_path(f);
+            assert!(path.ends_with(&format!("api{}", f.extension())), "{path}");
+            assert!(s.export_to(Path::new(&path), f));
+            assert!(!s.status.as_ref().unwrap().is_error);
+            s.dirty = false;
+            assert!(s.import_from(Path::new(&path), None));
+            assert!(s.dirty);
+            assert!(s.status.as_ref().unwrap().text.contains("Đã nhập"));
+        }
+        // Mỗi vòng xuất cả collection (kể cả phần đã nhập) rồi nhập lại: số request nhân đôi.
+        assert_eq!(s.collection.request_count(), before * 8);
+
+        // File hỏng: báo lỗi, collection không đổi.
+        let bad = dir.join("hong.xml");
+        std::fs::write(&bad, "<collection>").unwrap();
+        s.dirty = false;
+        assert!(!s.import_from(&bad, None));
+        assert!(s.status.as_ref().unwrap().is_error);
+        assert!(!s.dirty);
+        assert_eq!(s.collection.request_count(), before * 8);
+
+        // Picker điền đường dẫn vào hộp thoại Import.
+        s.dialog = Some(Dialog::ImportCollection {
+            path: String::new(),
+            format: None,
+        });
+        s.request_pick(PickTarget::Import);
+        s.apply_pick(PickTarget::Import, Some(bad.clone()));
+        assert!(matches!(
+            &s.dialog,
+            Some(Dialog::ImportCollection { path, .. }) if Path::new(path) == bad
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn warnings_are_shortened_for_status_line() {
+        let w: Vec<String> = (1..=5).map(|i| format!("w{i}")).collect();
+        assert_eq!(with_warnings("ok".into(), &[]), "ok");
+        assert_eq!(
+            with_warnings("ok".into(), &w),
+            "ok — cảnh báo: w1; w2; w3 (+2)"
+        );
     }
 
     #[test]

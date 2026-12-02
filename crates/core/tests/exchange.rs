@@ -87,7 +87,7 @@ fn rich() -> Collection {
 }
 
 fn round_trip(c: &Collection, f: Format) -> Collection {
-    let out = exchange::export(c, f);
+    let out = exchange::export(c, f).unwrap();
     let back = exchange::import(&out.text, Some(f)).unwrap();
     back.collection
 }
@@ -96,7 +96,7 @@ fn round_trip(c: &Collection, f: Format) -> Collection {
 fn json_and_xml_round_trip_keep_everything() {
     let c = rich();
     for f in [Format::Json, Format::Xml] {
-        let out = exchange::export(&c, f);
+        let out = exchange::export(&c, f).unwrap();
         assert!(out.warnings.is_empty(), "{f:?}: {:?}", out.warnings);
         let back = exchange::import(&out.text, Some(f)).unwrap();
         assert!(back.warnings.is_empty(), "{f:?}: {:?}", back.warnings);
@@ -109,7 +109,7 @@ fn json_and_xml_round_trip_keep_everything() {
 
 #[test]
 fn xml_output_is_readable_and_escaped() {
-    let text = exchange::export(&rich(), Format::Xml).text;
+    let text = exchange::export(&rich(), Format::Xml).unwrap().text;
     assert!(text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<collection"));
     assert!(
         text.contains("name=\"API &lt;Thử&gt; &amp; &quot;nháy&quot;\""),
@@ -172,7 +172,7 @@ fn broken_xml_reports_line() {
 
 #[test]
 fn postman_export_is_valid_v21() {
-    let out = exchange::export(&rich(), Format::Postman);
+    let out = exchange::export(&rich(), Format::Postman).unwrap();
     let v: Value = serde_json::from_str(&out.text).unwrap();
     assert_eq!(
         v["info"]["schema"],
@@ -402,11 +402,13 @@ fn postman_rejects_garbage_and_v1() {
 
 #[test]
 fn format_names_parse() {
-    for f in Format::ALL {
+    for f in Format::IMPORT {
         assert_eq!(Format::parse(f.name()), Some(f));
         assert_eq!(Format::parse(&f.name().to_uppercase()), Some(f));
+        assert_eq!(f.can_export(), Format::ALL.contains(&f));
     }
     assert_eq!(Format::parse("yaml"), None);
+    assert!(!Format::Yaak.can_export());
 }
 
 #[test]

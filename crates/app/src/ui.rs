@@ -1575,7 +1575,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.horizontal(|ui| {
                         ui.label("Định dạng");
                         ui.radio_value(format, None, "Tự nhận diện");
-                        for f in Format::ALL {
+                        for f in Format::IMPORT {
                             ui.radio_value(format, Some(f), f.label());
                         }
                     });

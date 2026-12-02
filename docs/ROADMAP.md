@@ -15,6 +15,7 @@
 | 009 | [Quy trình release: nhánh `release_<version>` từ master, bản cài Inno Setup](tasks/009-release.md) | Xong trên nhánh — [report](../reports/009-release.md) |
 | 010 | [Đo và giảm RAM GUI (trả working set khi rảnh)](tasks/010-giam-ram-gui.md) | Xong trên nhánh — [report](../reports/010-giam-ram-gui.md) |
 | 013 | [Export / import collection: JSON, XML, Postman](tasks/013-export-import.md) | Xong trên nhánh — [report](../reports/013-export-import.md) |
+| 014 | [Import file export của Yaak](tasks/014-import-yaak.md) | Xong trên nhánh — [report](../reports/014-import-yaak.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

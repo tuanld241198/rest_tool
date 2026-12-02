@@ -42,3 +42,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 011 version lấy từ RT_VERSION lúc release; release.ps1 kiểm version tăng; xoá nhánh version-0-2-0; verify PASS.
 - 2026-12-02 012 không chạy lại test khi logic không đổi: logic-hash.ps1, verify bỏ qua theo hash, needs-verify thu hẹp, hook Stop so nội dung; verify PASS 1 lần.
 - 2026-12-02 013 export/import JSON/XML/Postman (core exchange, CLI col export/import, GUI Import…/Export…): verify PASS, nhánh claude/20261202-export-import
+- 2026-12-02 task 014 import Yaak: exchange/yaak.rs, Format::Yaak (chỉ nhập), CLI/GUI, 7 test mới; file thật 80 request OK; verify PASS; nhánh claude/20261202-import-yaak

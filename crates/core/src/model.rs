@@ -130,6 +130,147 @@ pub struct RequestSpec {
     /// Dòng của body form-urlencoded / multipart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub form: Vec<FormField>,
+    /// Cấu hình Socket.IO, dùng khi `method` là [`SOCKET_IO`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Box: request HTTP (đa số) chỉ tốn một con trỏ thay vì cả struct.
+    pub socketio: Option<Box<SocketIoSpec>>,
+    /// Header / query param đang bỏ tích: lưu để không mất, nhưng không bao giờ được gửi.
+    /// Box: request không có dòng tắt (đa số) chỉ tốn một con trỏ, file không ghi gì thêm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<Box<Disabled>>,
+}
+
+/// Các dòng đang bỏ tích của một request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disabled {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<DisabledRow>,
+    /// Query param (param đang bật nằm trong `url`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<DisabledRow>,
+}
+
+impl Disabled {
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty() && self.params.is_empty()
+    }
+}
+
+/// Một dòng bỏ tích, `pos` là vị trí của nó trong danh sách đầy đủ (để hiện lại đúng chỗ).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisabledRow {
+    pub pos: usize,
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+/// Giá trị `method` của request Socket.IO (không phải method HTTP).
+pub const SOCKET_IO: &str = "SOCKET.IO";
+
+/// Cấu hình kết nối Socket.IO và event soạn sẵn để emit. Trường rỗng = mặc định.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocketIoSpec {
+    /// Path của server, rỗng = `/socket.io`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// Namespace, rỗng = lấy từ path của URL (như socket.io-client), không có thì `/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
+    /// Payload auth (JSON) gửi lúc kết nối namespace.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth: String,
+    /// Tên event soạn sẵn.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub event: String,
+    /// Các tham số của event soạn sẵn (Arg 1, Arg 2... như Postman); rỗng = không tham số.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<SioArg>,
+    /// Emit có chờ ack.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ack: bool,
+    /// Event lắng nghe (tab Events). Rỗng = hiện mọi event server gửi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen: Vec<SioListen>,
+}
+
+/// Kiểu một tham số emit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SioArgKind {
+    /// Gửi nguyên chữ như một chuỗi JSON.
+    #[default]
+    Text,
+    /// Gửi như giá trị JSON (phải hợp lệ).
+    Json,
+}
+
+fn is_text(k: &SioArgKind) -> bool {
+    *k == SioArgKind::Text
+}
+
+/// Một tham số emit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SioArg {
+    #[serde(default, skip_serializing_if = "is_text")]
+    pub kind: SioArgKind,
+    #[serde(default)]
+    pub value: String,
+}
+
+impl SioArg {
+    pub fn text(v: impl Into<String>) -> Self {
+        Self {
+            kind: SioArgKind::Text,
+            value: v.into(),
+        }
+    }
+
+    pub fn json(v: impl Into<String>) -> Self {
+        Self {
+            kind: SioArgKind::Json,
+            value: v.into(),
+        }
+    }
+}
+
+/// Một event trong danh sách lắng nghe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SioListen {
+    pub name: String,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+}
+
+impl SioListen {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            enabled: true,
+        }
+    }
+}
+
+impl SocketIoSpec {
+    /// Event `name` có được hiện không: danh sách rỗng (hoặc không mục nào bật) = mọi event.
+    pub fn listens_to(&self, name: &str) -> bool {
+        let mut on = self
+            .listen
+            .iter()
+            .filter(|l| l.enabled && !l.name.trim().is_empty());
+        let mut any = false;
+        let hit = on.any(|l| {
+            any = true;
+            l.name.trim() == name
+        });
+        hit || !any
+    }
+}
+
+impl RequestSpec {
+    pub fn is_socketio(&self) -> bool {
+        self.method.trim().eq_ignore_ascii_case(SOCKET_IO)
+    }
 }
 
 fn default_method() -> String {
@@ -147,6 +288,8 @@ impl Default for RequestSpec {
             auth: None,
             body_kind: None,
             form: Vec::new(),
+            socketio: None,
+            disabled: None,
         }
     }
 }
@@ -222,5 +365,29 @@ mod tests {
         assert!(text.contains(r#""body_kind":"multipart""#), "{text}");
         let back: RequestSpec = serde_json::from_str(&text).unwrap();
         assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn disabled_rows_are_omitted_when_none_and_round_trip_when_set() {
+        let plain = serde_json::to_string(&RequestSpec::get("http://x")).unwrap();
+        assert!(!plain.contains("disabled"), "{plain}");
+
+        let spec = RequestSpec {
+            disabled: Some(Box::new(Disabled {
+                headers: vec![DisabledRow {
+                    pos: 0,
+                    name: "X-A".into(),
+                    value: "1".into(),
+                }],
+                params: Vec::new(),
+            })),
+            ..RequestSpec::get("http://x")
+        };
+        let text = serde_json::to_string(&spec).unwrap();
+        assert!(
+            text.contains(r#""disabled":{"headers":[{"pos":0,"name":"X-A","value":"1"}]}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<RequestSpec>(&text).unwrap(), spec);
     }
 }

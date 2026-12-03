@@ -110,6 +110,18 @@ impl HttpClient {
     }
 }
 
+impl HttpClient {
+    /// Mở kết nối WebSocket (`ws://`, `wss://`, hoặc `http(s)://`) qua cùng client: cùng TLS và proxy.
+    pub async fn websocket(
+        &self,
+        url: &str,
+        headers: &[Header],
+        timeout: Option<Duration>,
+    ) -> Result<crate::ws::WebSocket, Error> {
+        crate::ws::WebSocket::connect(&self.inner, url, headers, timeout).await
+    }
+}
+
 fn to_header_map(headers: &[Header]) -> Result<HeaderMap, Error> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for h in headers {

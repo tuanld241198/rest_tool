@@ -6,6 +6,7 @@
     idle    : collection rỗng, chưa gửi gì
     big     : mở collection 1.000 request (50 thư mục x 20)
     sent    : gửi 1 request tới mock server lúc khởi động (tính cả luồng mạng)
+    json    : nhận response JSON 2 MB viết liền (định dạng đẹp, tô màu, hiển thị 512 KB đầu)
   Số đo:
     ws_mb      : Working Set lúc ổn định (mẫu cuối) — RAM vật lý đang dùng, Task Manager hiển thị số này
     ws_peak_mb : Working Set đỉnh trong lúc chạy
@@ -104,6 +105,7 @@ try {
         Measure-Gui 'idle' (Join-Path $work 'empty.json') @{}
         Measure-Gui 'big' $bigFile @{}
         Measure-Gui 'sent' (Join-Path $work 'empty2.json') @{ RT_GUI_SEND_URL = "http://$addr/hello" }
+        Measure-Gui 'json' (Join-Path $work 'empty3.json') @{ RT_GUI_SEND_URL = "http://$addr/json/2048" }
     )
 } finally {
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -Force }

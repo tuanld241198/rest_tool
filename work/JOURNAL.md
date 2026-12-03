@@ -43,3 +43,13 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 012 không chạy lại test khi logic không đổi: logic-hash.ps1, verify bỏ qua theo hash, needs-verify thu hẹp, hook Stop so nội dung; verify PASS 1 lần.
 - 2026-12-02 013 export/import JSON/XML/Postman (core exchange, CLI col export/import, GUI Import…/Export…): verify PASS, nhánh claude/20261202-export-import
 - 2026-12-02 task 014 import Yaak: exchange/yaak.rs, Format::Yaak (chỉ nhập), CLI/GUI, 7 test mới; file thật 80 request OK; verify PASS; nhánh claude/20261202-import-yaak
+- 2026-12-02 015: core ws.rs + socketio.rs + testkit (tungstenite, socketioxide) + test pass; XML lưu socketio.
+- 2026-12-02 015: GUI Socket.IO (worker async 1 luồng, state SioState, tab + log); test pass; chạy thật OK.
+- 2026-12-02 015 XONG: Socket.IO GUI, verify PASS, report 015, push claude/20261202-socketio.
+- 2026-12-02 015b: giao diện Socket.IO kiểu Postman (Arg Text/JSON, Settings, Events, Response lọc/tìm/mở rộng); test pass.
+- 2026-12-02 015b: verify -Quick PASS + bench-mem/bench-gui trong ngân sách (target\preview, exe release đang mở); report 015 cập nhật.
+- 2026-12-03 016 XONG: tab Params (query URL) trong GUI, verify PASS, report 016, push claude/20261203-query-params.
+- 2026-12-03 016b XONG: checkbox bật/tắt param (Editor.off_params, không lưu collection như header tắt), verify PASS, push.
+- 2026-12-03 016c XONG: header/param bỏ tích lưu vào collection (RequestSpec.disabled), không mất khi chuyển request; verify PASS, push.
+- 2026-12-03 017 XONG: body response chỉ dựng dòng đang thấy (heap JSON 2 MB 114.66 → 7.01 MB, đỉnh 166 → 9), bench-heap.ps1, verify PASS, push claude/20261203-toi-uu-ram.
+- 2026-12-03 017: merge dev (PR #25: 016b/016c) vào claude/20261203-toi-uu-ram, chỉ xung đột file nhật ký.

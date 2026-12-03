@@ -1,10 +1,12 @@
 //! Trạng thái và hành động của giao diện, không phụ thuộc egui để test được không cần màn hình.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
-    Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
-    RequestSpec, ResponseData, Variable, parse_curl, prepare, to_curl,
+    Auth, BodyKind, Collection, CollectionError, Disabled, DisabledRow, Environment, FormField,
+    Header, Item, ItemId, RequestSpec, ResponseData, SOCKET_IO, SioArg, SioCommand, SioEvent,
+    SocketIoSpec, Variable, parse_curl, prepare, to_curl,
 };
 
 use rest_tool_core::exchange::{self, Format};
@@ -30,7 +32,14 @@ pub const MAX_BODY_DISPLAY: usize = 512 * 1024;
 /// Chỉ format đẹp JSON khi body nhỏ hơn mức này (parse JSON tốn RAM tạm thời).
 pub const MAX_PRETTY_JSON: usize = 2 * 1024 * 1024;
 
-pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+pub const METHODS: [&str; 8] = [
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", SOCKET_IO,
+];
+
+/// Log Socket.IO giữ tối đa chừng này dòng (dòng cũ nhất bị bỏ).
+pub const MAX_SIO_LINES: usize = 200;
+/// Nội dung một dòng log dài hơn mức này chỉ giữ phần đầu.
+pub const MAX_SIO_TEXT: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HeaderRow {
@@ -65,6 +74,9 @@ pub struct Editor {
     pub method: String,
     pub url: String,
     pub headers: Vec<HeaderRow>,
+    /// Param query đang bỏ tích (không nằm trong URL). Như header tắt: chỉ sống trong editor,
+    /// không ghi vào collection. Param đang bật nằm trong `url`.
+    pub off_params: Vec<crate::query::Off>,
     pub body: String,
     pub timeout_ms: Option<u64>,
     pub auth: AuthMode,
@@ -72,6 +84,8 @@ pub struct Editor {
     pub token: String,
     pub body_kind: BodyKind,
     pub form: Vec<FormRow>,
+    /// Cấu hình Socket.IO (dùng khi method là SOCKET.IO).
+    pub sio: SocketIoSpec,
 }
 
 impl Default for Editor {
@@ -81,12 +95,14 @@ impl Default for Editor {
             method: "GET".into(),
             url: String::new(),
             headers: Vec::new(),
+            off_params: Vec::new(),
             body: String::new(),
             timeout_ms: None,
             auth: AuthMode::None,
             token: String::new(),
             body_kind: BodyKind::None,
             form: Vec::new(),
+            sio: SocketIoSpec::default(),
         }
     }
 }
@@ -97,19 +113,45 @@ impl Editor {
             Some(Auth::Bearer { token }) => (AuthMode::Bearer, token.clone()),
             None => (AuthMode::None, String::new()),
         };
+        let mut headers: Vec<HeaderRow> = spec
+            .headers
+            .iter()
+            .map(|h| HeaderRow {
+                enabled: true,
+                name: h.name.clone(),
+                value: h.value.clone(),
+            })
+            .collect();
+        let mut off_params = Vec::new();
+        if let Some(d) = spec.disabled.as_deref() {
+            // `pos` tăng dần (xem `to_spec`), chèn lần lượt là về đúng chỗ.
+            for r in &d.headers {
+                let row = HeaderRow {
+                    enabled: false,
+                    name: r.name.clone(),
+                    value: r.value.clone(),
+                };
+                headers.insert(r.pos.min(headers.len()), row);
+            }
+            off_params = d
+                .params
+                .iter()
+                .map(|r| crate::query::Off {
+                    pos: r.pos,
+                    param: crate::query::Param {
+                        name: r.name.clone(),
+                        value: r.value.clone(),
+                        eq: true,
+                    },
+                })
+                .collect();
+        }
         Self {
             name: name.to_string(),
             method: spec.method.clone(),
             url: spec.url.clone(),
-            headers: spec
-                .headers
-                .iter()
-                .map(|h| HeaderRow {
-                    enabled: true,
-                    name: h.name.clone(),
-                    value: h.value.clone(),
-                })
-                .collect(),
+            headers,
+            off_params,
             body: spec.body.clone().unwrap_or_default(),
             timeout_ms: spec.timeout_ms,
             auth,
@@ -126,20 +168,47 @@ impl Editor {
                     file: f.file,
                 })
                 .collect(),
+            sio: spec.socketio.as_deref().cloned().unwrap_or_default(),
         }
     }
 
-    /// Header tắt hoặc không có tên bị bỏ; body rỗng nghĩa là không có body.
+    pub fn is_socketio(&self) -> bool {
+        self.method.eq_ignore_ascii_case(SOCKET_IO)
+    }
+
+    /// Header không có tên bị bỏ; header / param bỏ tích vào `disabled` (lưu nhưng không gửi);
+    /// body rỗng nghĩa là không có body.
     pub fn to_spec(&self) -> RequestSpec {
+        let mut headers = Vec::new();
+        let mut off = Disabled::default();
+        for h in &self.headers {
+            let name = h.name.trim();
+            // Vị trí tính trên các dòng được lưu, để dòng tắt hiện lại đúng chỗ.
+            let pos = headers.len() + off.headers.len();
+            if !h.enabled && !(name.is_empty() && h.value.is_empty()) {
+                off.headers.push(DisabledRow {
+                    pos,
+                    name: name.to_string(),
+                    value: h.value.clone(),
+                });
+            } else if h.enabled && !name.is_empty() {
+                headers.push(Header::new(name, h.value.clone()));
+            }
+        }
+        off.params = self
+            .off_params
+            .iter()
+            .map(|o| DisabledRow {
+                pos: o.pos,
+                name: o.param.name.clone(),
+                value: o.param.value.clone(),
+            })
+            .collect();
         RequestSpec {
             method: self.method.clone(),
             url: self.url.trim().to_string(),
-            headers: self
-                .headers
-                .iter()
-                .filter(|h| h.enabled && !h.name.trim().is_empty())
-                .map(|h| Header::new(h.name.trim(), h.value.clone()))
-                .collect(),
+            headers,
+            disabled: (!off.is_empty()).then(|| Box::new(off)),
             body: (!self.body.is_empty()).then(|| self.body.clone()),
             timeout_ms: self.timeout_ms,
             auth: match self.auth {
@@ -160,6 +229,7 @@ impl Editor {
                     enabled: f.enabled,
                 })
                 .collect(),
+            socketio: self.is_socketio().then(|| Box::new(self.sio.clone())),
         }
     }
 
@@ -231,6 +301,62 @@ pub struct ResponseView {
     pub truncated: bool,
     /// Body là JSON: hiển thị có tô màu key/giá trị.
     pub is_json: bool,
+    /// Byte đầu của từng dòng hiển thị (xem `display_rows`). Giao diện chỉ dựng chữ cho các dòng
+    /// đang thấy trên màn hình thay vì cả body (dựng cả body 512 KB tốn hơn 100 MB).
+    pub rows: Vec<u32>,
+}
+
+/// Dòng dài hơn mức này được cắt thành nhiều dòng hiển thị (JSON/HTML viết liền một dòng).
+pub const MAX_ROW_BYTES: usize = 1024;
+
+/// Byte đầu của từng dòng hiển thị: tách theo `\n`, dòng dài cắt mỗi `MAX_ROW_BYTES` (đúng ranh giới ký tự).
+pub fn display_rows(body: &str) -> Vec<u32> {
+    let mut rows = vec![0u32];
+    let mut start = 0;
+    for line in body.split_inclusive('\n') {
+        let end = start + line.len();
+        let mut s = start;
+        while end - s > MAX_ROW_BYTES + 1 {
+            let mut cut = s + MAX_ROW_BYTES;
+            while !body.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            rows.push(cut as u32);
+            s = cut;
+        }
+        if end < body.len() {
+            rows.push(end as u32);
+        }
+        start = end;
+    }
+    rows.shrink_to_fit();
+    rows
+}
+
+impl ResponseView {
+    /// Khoảng byte [đầu, cuối) của dòng hiển thị `i`, không gồm `\r\n` ở cuối.
+    pub fn row(&self, i: usize) -> (usize, usize) {
+        let s = self.rows[i] as usize;
+        let mut e = self
+            .rows
+            .get(i + 1)
+            .map_or(self.body.len(), |&n| n as usize);
+        let b = self.body.as_bytes();
+        if e > s && b[e - 1] == b'\n' {
+            e -= 1;
+            if e > s && b[e - 1] == b'\r' {
+                e -= 1;
+            }
+        }
+        (s, e)
+    }
+
+    /// Dòng hiển thị chứa byte `at`.
+    pub fn row_of(&self, at: usize) -> usize {
+        self.rows
+            .partition_point(|&s| s as usize <= at)
+            .saturating_sub(1)
+    }
 }
 
 impl ResponseView {
@@ -268,6 +394,7 @@ impl ResponseView {
             elapsed_ms: data.elapsed_ms,
             size_bytes: data.size_bytes,
             headers: data.headers,
+            rows: display_rows(&body),
             body,
             truncated,
             is_json,
@@ -523,6 +650,202 @@ impl EnvDraft {
     }
 }
 
+/// Loại dòng trong log Socket.IO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SioDir {
+    /// Server gửi tới (event, ack).
+    In,
+    /// Đã gửi đi (emit).
+    Out,
+    /// Trạng thái kết nối, thông tin.
+    Info,
+    Error,
+}
+
+/// Lọc log theo hướng (như Postman: All / Sent / Received).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SioFilter {
+    #[default]
+    All,
+    Sent,
+    Received,
+}
+
+/// Preview một dòng dài tối đa chừng này ký tự.
+pub const SIO_PREVIEW_CHARS: usize = 160;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SioLine {
+    /// Giờ nhận/gửi `HH:MM:SS` (giờ máy).
+    pub time: String,
+    pub dir: SioDir,
+    /// Tên event, hoặc nội dung trạng thái.
+    pub title: String,
+    /// Nhãn phụ: `ack #0`, `chờ ack #1`, namespace...
+    pub note: String,
+    /// Một dòng tóm tắt các tham số (gọn, đã cắt).
+    pub preview: String,
+    /// Từng tham số đã định dạng để xem khi mở rộng (chuỗi JSON hiện không có ngoặc kép).
+    pub args: Vec<String>,
+    /// Đang mở rộng trong khung Response.
+    pub expanded: bool,
+}
+
+impl SioLine {
+    fn matches(&self, query: &str) -> bool {
+        let q = query.to_lowercase();
+        self.title.to_lowercase().contains(&q)
+            || self.note.to_lowercase().contains(&q)
+            || self.args.iter().any(|a| a.to_lowercase().contains(&q))
+    }
+}
+
+/// Chuỗi JSON → nội dung chữ; giá trị khác → JSON định dạng đẹp. Quá dài thì cắt.
+fn arg_display(raw: &str) -> String {
+    if raw.len() > MAX_SIO_TEXT {
+        let cut = raw.floor_char_boundary(MAX_SIO_TEXT);
+        return format!("{}… (cắt, tổng {} byte)", &raw[..cut], raw.len());
+    }
+    if raw.starts_with('"')
+        && let Ok(s) = serde_json::from_str::<String>(raw)
+    {
+        return s;
+    }
+    crate::json::pretty(raw).unwrap_or_else(|| raw.to_string())
+}
+
+/// Một dòng tóm tắt: tham số nối bằng `, `, khoảng trắng thừa gộp lại, cắt ở `SIO_PREVIEW_CHARS`.
+fn preview(args: &[String]) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    'outer: for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        for ch in a.chars() {
+            if ch.is_whitespace() {
+                space = true;
+                continue;
+            }
+            if space
+                && !out.is_empty()
+                && !out.ends_with(['{', '[', ' '])
+                && !matches!(ch, '}' | ']')
+            {
+                out.push(' ');
+            }
+            space = false;
+            if out.chars().count() >= SIO_PREVIEW_CHARS {
+                out.push('…');
+                break 'outer;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Giờ máy hiện tại `HH:MM:SS`.
+pub fn clock() -> String {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetLocalTime chỉ ghi vào struct được truyền vào.
+        let t = unsafe {
+            let mut t = std::mem::zeroed::<windows_sys::Win32::Foundation::SYSTEMTIME>();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            t
+        };
+        format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+    }
+    #[cfg(not(windows))]
+    {
+        // Không có thư viện múi giờ: dùng giờ UTC.
+        let s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
+    }
+}
+
+/// Kết nối Socket.IO của giao diện (một kết nối một lúc) và log của nó.
+#[derive(Debug, Default)]
+pub struct SioState {
+    /// Id kết nối đang mở hoặc đang mở dở; sự kiện của id khác bị bỏ qua.
+    pub conn: Option<u64>,
+    /// Đã vào namespace (emit được).
+    pub connected: bool,
+    /// Request sở hữu kết nối (None = request nháp).
+    pub owner: Option<ItemId>,
+    /// URL đang kết nối (đã thay biến), để hiện trong log.
+    pub url: String,
+    pub log: VecDeque<SioLine>,
+    /// Số dòng đã bị bỏ vì vượt `MAX_SIO_LINES`.
+    pub dropped: usize,
+    /// Số event server gửi nhưng không nằm trong danh sách lắng nghe (không lưu).
+    pub hidden: usize,
+    pub filter: SioFilter,
+    pub search: String,
+    /// Emit đang chờ ack: id → tên event, để dòng ack hiện đúng tên.
+    pending_acks: Vec<(u64, String)>,
+}
+
+impl SioState {
+    pub fn push(
+        &mut self,
+        dir: SioDir,
+        title: impl Into<String>,
+        note: impl Into<String>,
+        raw_args: &[String],
+    ) {
+        let mut args: Vec<String> = raw_args.iter().map(|a| arg_display(a)).collect();
+        for a in &mut args {
+            a.shrink_to_fit();
+        }
+        if self.log.len() >= MAX_SIO_LINES {
+            self.log.pop_front();
+            self.dropped += 1;
+        }
+        self.log.push_back(SioLine {
+            time: clock(),
+            dir,
+            title: title.into(),
+            note: note.into(),
+            preview: preview(&args),
+            args,
+            expanded: false,
+        });
+    }
+
+    /// Chỉ số các dòng đang hiện theo bộ lọc hướng và ô tìm.
+    pub fn visible(&self) -> Vec<usize> {
+        let q = self.search.trim();
+        self.log
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| match self.filter {
+                SioFilter::All => true,
+                SioFilter::Sent => l.dir == SioDir::Out,
+                SioFilter::Received => l.dir == SioDir::In,
+            })
+            .filter(|(_, l)| q.is_empty() || l.matches(q))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.log = VecDeque::new();
+        self.dropped = 0;
+        self.hidden = 0;
+    }
+}
+
+/// Việc Socket.IO chờ App chuyển cho worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SioOut {
+    Connect(u64, RequestSpec),
+    Command(u64, SioCommand),
+}
+
 pub struct AppState {
     pub collection_path: PathBuf,
     pub collection: Collection,
@@ -551,6 +874,10 @@ pub struct AppState {
     pub pick_requests: Vec<PickTarget>,
     /// Hộp thoại chọn file đang mở cho mục nào (chỉ mở một hộp thoại một lúc).
     pub picking: Option<PickTarget>,
+    /// Kết nối Socket.IO và log.
+    pub sio: SioState,
+    /// Việc Socket.IO chờ App chuyển cho worker.
+    pub sio_outbox: Vec<SioOut>,
     in_flight: Option<u64>,
     next_job: u64,
 }
@@ -575,6 +902,8 @@ impl AppState {
             response_gen: 0,
             pick_requests: Vec::new(),
             picking: None,
+            sio: SioState::default(),
+            sio_outbox: Vec::new(),
             in_flight: None,
             next_job: 1,
         }
@@ -655,6 +984,9 @@ impl AppState {
     // --- Chọn và sửa ----------------------------------------------------------------
 
     pub fn select(&mut self, id: ItemId) {
+        if self.sio.owner != Some(id) {
+            self.sio_stop();
+        }
         if let Some(r) = self.collection.request(id) {
             self.editor = Editor::from_spec(&r.name, &r.spec);
             self.selected = Some(id);
@@ -672,6 +1004,7 @@ impl AppState {
     }
 
     fn clear_selection(&mut self) {
+        self.sio_stop();
         self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
@@ -701,6 +1034,10 @@ impl AppState {
             self.dirty = true;
             self.selected = Some(id);
             self.editor.name = name;
+            // Kết nối của request nháp đi theo request vừa lưu.
+            if self.sio.conn.is_some() && self.sio.owner.is_none() {
+                self.sio.owner = Some(id);
+            }
         }
     }
 
@@ -843,6 +1180,15 @@ impl AppState {
     }
 
     pub fn send(&mut self) {
+        // Socket.IO: Ctrl+Enter kết nối, đã kết nối thì emit.
+        if self.editor.is_socketio() {
+            if self.sio.connected {
+                self.sio_emit();
+            } else if self.sio.conn.is_none() {
+                self.sio_connect();
+            }
+            return;
+        }
         if self.in_flight.is_some() {
             return;
         }
@@ -878,6 +1224,165 @@ impl AppState {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
         };
+    }
+
+    // --- Socket.IO ----------------------------------------------------------------------
+
+    /// Mở kết nối Socket.IO theo request đang sửa (kết nối cũ, nếu có, bị thay).
+    pub fn sio_connect(&mut self) {
+        let spec = self.editor.to_spec();
+        if spec.url.is_empty() {
+            self.error("Chưa nhập URL");
+            return;
+        }
+        let (spec, missing) = self.collection.resolve(spec);
+        if !missing.is_empty() {
+            let env = self.collection.active_env.as_deref().unwrap_or("chưa chọn");
+            self.error(format!(
+                "Thiếu biến: {} (môi trường: {env})",
+                missing.join(", ")
+            ));
+        }
+        let id = self.next_job;
+        self.next_job += 1;
+        self.sio.clear();
+        self.sio.pending_acks.clear();
+        self.sio.conn = Some(id);
+        self.sio.connected = false;
+        self.sio.owner = self.selected;
+        self.sio.url = spec.url.clone();
+        self.sio
+            .push(SioDir::Info, format!("Đang kết nối {}", spec.url), "", &[]);
+        self.sio_outbox.push(SioOut::Connect(id, spec));
+    }
+
+    /// Xin ngắt kết nối; trạng thái đổi khi worker báo đã đóng.
+    pub fn sio_disconnect(&mut self) {
+        if let Some(id) = self.sio.conn {
+            self.sio_outbox
+                .push(SioOut::Command(id, SioCommand::Disconnect));
+        }
+    }
+
+    /// Ngắt ngay (đổi sang request khác): không chờ worker, bỏ log.
+    fn sio_stop(&mut self) {
+        self.sio_disconnect();
+        self.sio.conn = None;
+        self.sio.connected = false;
+        self.sio.owner = None;
+        self.sio.clear();
+    }
+
+    /// Emit event đang soạn với mọi Arg (biến `{{...}}` được thay lúc gửi).
+    /// Arg kiểu JSON sai thì báo lỗi, không gửi.
+    pub fn sio_emit(&mut self) {
+        let Some(id) = self.sio.conn.filter(|_| self.sio.connected) else {
+            self.error("Chưa kết nối Socket.IO");
+            return;
+        };
+        let mut missing = Vec::new();
+        let vars = self.collection.variables();
+        let sub =
+            |t: &str, m: &mut Vec<String>| rest_tool_core::env::substitute(t, vars, m).into_owned();
+        let event = sub(self.editor.sio.event.trim(), &mut missing);
+        let args: Vec<SioArg> = self
+            .editor
+            .sio
+            .args
+            .iter()
+            .map(|a| SioArg {
+                kind: a.kind,
+                value: sub(&a.value, &mut missing),
+            })
+            .collect();
+        if event.is_empty() {
+            self.error("Chưa nhập tên event");
+            return;
+        }
+        if let Err(e) = rest_tool_core::socketio::args_json(&args) {
+            self.error(e);
+            return;
+        }
+        if !missing.is_empty() {
+            self.error(format!("Thiếu biến: {}", missing.join(", ")));
+        }
+        self.sio_outbox.push(SioOut::Command(
+            id,
+            SioCommand::Emit {
+                event,
+                args,
+                ack: self.editor.sio.ack,
+            },
+        ));
+    }
+
+    /// Nhận sự kiện từ worker. Sự kiện của kết nối cũ bị bỏ qua.
+    pub fn receive_sio(&mut self, id: u64, event: SioEvent) {
+        if self.sio.conn != Some(id) {
+            return;
+        }
+        let log = &mut self.sio;
+        match event {
+            SioEvent::Connected { namespace, sid } => {
+                log.connected = true;
+                let title = format!("Đã kết nối {}", log.url);
+                let sid = serde_json::Value::String(format!("sid {sid}")).to_string();
+                log.push(
+                    SioDir::Info,
+                    title,
+                    format!("namespace {namespace}"),
+                    &[sid],
+                );
+            }
+            SioEvent::ConnectError(e) => {
+                let e = serde_json::Value::String(e).to_string();
+                log.push(
+                    SioDir::Error,
+                    "Server từ chối kết nối",
+                    "connect_error",
+                    &[e],
+                );
+            }
+            SioEvent::Event { name, args, ack_id } => {
+                // Không nằm trong danh sách lắng nghe (tab Events): chỉ đếm, không giữ.
+                if !self.editor.sio.listens_to(&name) {
+                    log.hidden += 1;
+                    return;
+                }
+                let note = ack_id.map_or(String::new(), |a| format!("server chờ ack #{a}"));
+                log.push(SioDir::In, name, note, &args);
+            }
+            SioEvent::Ack { id, args } => {
+                let name = match log.pending_acks.iter().position(|(i, _)| *i == id) {
+                    Some(p) => log.pending_acks.swap_remove(p).1,
+                    None => "ack".into(),
+                };
+                log.push(SioDir::In, name, format!("ack #{id}"), &args);
+            }
+            SioEvent::Sent { name, args, ack_id } => {
+                let note = match ack_id {
+                    Some(a) => {
+                        log.pending_acks.push((a, name.clone()));
+                        format!("chờ ack #{a}")
+                    }
+                    None => String::new(),
+                };
+                log.push(SioDir::Out, name, note, &args);
+            }
+            SioEvent::Notice(n) => log.push(SioDir::Info, n, "", &[]),
+            SioEvent::Closed(reason) => {
+                let dir = if log.connected || reason == "đã ngắt kết nối" {
+                    SioDir::Info
+                } else {
+                    SioDir::Error
+                };
+                let reason = serde_json::Value::String(reason).to_string();
+                log.push(dir, "Đã ngắt kết nối", "", &[reason]);
+                log.conn = None;
+                log.connected = false;
+                log.pending_acks.clear();
+            }
+        }
     }
 
     // --- Môi trường -------------------------------------------------------------------
@@ -1072,7 +1577,7 @@ fn is_descendant(col: &Collection, ancestor: ItemId, node: ItemId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rest_tool_core::Variable;
+    use rest_tool_core::{SioListen, Variable};
 
     use super::*;
 
@@ -1142,6 +1647,55 @@ mod tests {
         assert_eq!(spec.url, "http://h");
         assert_eq!(spec.headers, vec![Header::new("A", "1")]);
         assert_eq!(spec.body, None);
+    }
+
+    #[test]
+    fn unchecked_header_and_param_survive_switching_request_and_are_not_sent() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.editor.url = "http://h/users?a=1&b=2".into();
+        s.editor.headers.insert(
+            0,
+            HeaderRow {
+                enabled: true,
+                name: "X-Off".into(),
+                value: "1".into(),
+            },
+        );
+        // Bỏ tích header X-Off và param b (như bấm checkbox).
+        s.editor.headers[0].enabled = false;
+        let mut rows = crate::query::rows(&s.editor.url, &s.editor.off_params);
+        rows[1].enabled = false;
+        let e = &mut s.editor;
+        crate::query::store(&mut e.url, &mut e.off_params, &rows);
+        s.commit_editor();
+        assert!(s.dirty);
+
+        s.select(ping);
+        s.select(list);
+        let names: Vec<_> = s
+            .editor
+            .headers
+            .iter()
+            .map(|h| (h.name.as_str(), h.enabled))
+            .collect();
+        assert_eq!(names, [("X-Off", false), ("Accept", true)]);
+        let rows = crate::query::rows(&s.editor.url, &s.editor.off_params);
+        let ps: Vec<_> = rows
+            .iter()
+            .map(|r| (r.param.name.as_str(), r.enabled))
+            .collect();
+        assert_eq!(ps, [("a", true), ("b", false)]);
+
+        // Không gửi: header và URL của spec không có dòng tắt; curl cũng không.
+        let spec = &s.collection.request(list).unwrap().spec;
+        assert_eq!(spec.url, "http://h/users?a=1");
+        assert_eq!(
+            spec.headers,
+            vec![Header::new("Accept", "application/json")]
+        );
+        let curl = s.copy_as_curl();
+        assert!(!curl.contains("X-Off") && !curl.contains("b=2"), "{curl}");
     }
 
     #[test]
@@ -1295,6 +1849,39 @@ mod tests {
         s.send();
         assert!(s.outbox.is_empty());
         assert!(s.status.unwrap().is_error);
+    }
+
+    #[test]
+    fn display_rows_split_lines_and_chunk_long_ones() {
+        let v = ResponseView::from_data(data("a\r\nbc\n\nd", "text/plain"));
+        assert_eq!(v.rows, vec![0, 3, 6, 7]);
+        let rows: Vec<_> = (0..v.rows.len())
+            .map(|i| {
+                let (s, e) = v.row(i);
+                &v.body[s..e]
+            })
+            .collect();
+        assert_eq!(rows, ["a", "bc", "", "d"]);
+        assert_eq!(v.row_of(0), 0);
+        assert_eq!(v.row_of(4), 1);
+        assert_eq!(v.row_of(7), 3);
+
+        // Một dòng rất dài (chữ 2 byte) cắt thành nhiều dòng ≤ MAX_ROW_BYTES, đúng ranh giới ký tự.
+        let long = "é".repeat(MAX_ROW_BYTES * 2);
+        let v = ResponseView::from_data(data(&long, "text/plain"));
+        assert!(v.rows.len() >= 4, "{}", v.rows.len());
+        let mut joined = String::new();
+        for i in 0..v.rows.len() {
+            let (s, e) = v.row(i);
+            assert!(e - s <= MAX_ROW_BYTES);
+            joined.push_str(&v.body[s..e]);
+        }
+        assert_eq!(joined, long);
+
+        assert_eq!(
+            ResponseView::from_data(data("", "text/plain")).rows,
+            vec![0]
+        );
     }
 
     #[test]
@@ -1754,5 +2341,373 @@ mod tests {
         assert_eq!(Settings::parse(&s.to_json()), s);
         assert_eq!(Settings::parse("không phải json"), Settings::default());
         assert_eq!(Settings::parse("{}"), Settings::default());
+    }
+
+    fn sio_state() -> (AppState, ItemId, ItemId) {
+        let mut c = Collection::new("T");
+        c.add_environment("Dev").unwrap();
+        let dev = c.environment_mut("Dev").unwrap();
+        dev.set("host", "http://h:1");
+        dev.set("who", "An");
+        c.active_env = Some("Dev".into());
+        let chat = c
+            .add_request(
+                None,
+                "Chat",
+                RequestSpec {
+                    method: SOCKET_IO.into(),
+                    url: "{{host}}".into(),
+                    socketio: Some(Box::new(SocketIoSpec {
+                        namespace: "/chat".into(),
+                        event: "say".into(),
+                        args: vec![
+                            SioArg::json(r#"{"from":"{{who}}"}"#),
+                            SioArg::text("chào {{who}}"),
+                        ],
+                        ack: true,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ping = c
+            .add_request(None, "Ping", RequestSpec::get("http://h/ping"))
+            .unwrap();
+        (AppState::new(PathBuf::from("t.json"), c), chat, ping)
+    }
+
+    /// Chọn `chat`, kết nối và vào namespace; trả về id kết nối.
+    fn connected(s: &mut AppState, chat: ItemId) -> u64 {
+        s.select(chat);
+        s.sio_connect();
+        let Some(SioOut::Connect(id, _)) = s.sio_outbox.pop() else {
+            panic!("phải là Connect")
+        };
+        s.receive_sio(
+            id,
+            SioEvent::Connected {
+                namespace: "/chat".into(),
+                sid: "abc".into(),
+            },
+        );
+        id
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn editor_keeps_socketio_config_only_for_socketio_method() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        assert!(s.editor.is_socketio());
+        assert_eq!(s.editor.sio.namespace, "/chat");
+        assert_eq!(s.editor.sio.args.len(), 2);
+        assert_eq!(
+            s.editor.to_spec().socketio,
+            s.collection.request(chat).unwrap().spec.socketio
+        );
+
+        s.editor.sio.args.push(SioArg::json("3"));
+        s.editor.sio.listen.push(SioListen::new("news"));
+        s.commit_editor();
+        assert!(s.dirty);
+        let saved = s
+            .collection
+            .request(chat)
+            .unwrap()
+            .spec
+            .socketio
+            .clone()
+            .unwrap();
+        assert_eq!(saved.args[2], SioArg::json("3"));
+        assert_eq!(saved.listen, [SioListen::new("news")]);
+
+        s.editor.method = "GET".into();
+        assert_eq!(s.editor.to_spec().socketio, None);
+    }
+
+    #[test]
+    fn socketio_connect_emit_receive_and_close() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+
+        // Ctrl+Enter (send) với request Socket.IO: kết nối, không gửi HTTP.
+        s.send();
+        assert!(s.outbox.is_empty());
+        let SioOut::Connect(id, spec) = s.sio_outbox.remove(0) else {
+            panic!("phải là Connect")
+        };
+        assert_eq!(spec.url, "http://h:1", "biến đã được thay");
+        assert_eq!(s.sio.conn, Some(id));
+        assert_eq!(s.sio.owner, Some(chat));
+        s.send(); // đang kết nối dở: không làm gì
+        assert!(s.sio_outbox.is_empty());
+
+        s.receive_sio(
+            id,
+            SioEvent::Connected {
+                namespace: "/chat".into(),
+                sid: "abc".into(),
+            },
+        );
+        assert!(s.sio.connected);
+        assert_eq!(s.sio.log[1].title, "Đã kết nối http://h:1");
+        assert_eq!(s.sio.log[1].note, "namespace /chat");
+
+        // Đã kết nối: send = emit event đang soạn với mọi Arg, biến thay lúc emit.
+        s.send();
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(
+                id,
+                SioCommand::Emit {
+                    event: "say".into(),
+                    args: vec![SioArg::json(r#"{"from":"An"}"#), SioArg::text("chào An")],
+                    ack: true,
+                }
+            )
+        );
+
+        s.receive_sio(
+            id,
+            SioEvent::Sent {
+                name: "say".into(),
+                args: strs(&[r#"{"from":"An"}"#, r#""chào An""#]),
+                ack_id: Some(0),
+            },
+        );
+        s.receive_sio(
+            id,
+            SioEvent::Ack {
+                id: 0,
+                args: strs(&[r#"{"ok":true}"#]),
+            },
+        );
+        s.receive_sio(
+            id,
+            SioEvent::Event {
+                name: "news".into(),
+                args: strs(&["\"x\"", "2"]),
+                ack_id: Some(4),
+            },
+        );
+        // Sự kiện của kết nối khác bị bỏ qua.
+        s.receive_sio(id + 1, SioEvent::Notice("cũ".into()));
+        let dirs: Vec<SioDir> = s.sio.log.iter().map(|l| l.dir).collect();
+        assert_eq!(
+            dirs,
+            [
+                SioDir::Info,
+                SioDir::Info,
+                SioDir::Out,
+                SioDir::In,
+                SioDir::In
+            ]
+        );
+        let sent = &s.sio.log[2];
+        assert_eq!(
+            (sent.title.as_str(), sent.note.as_str()),
+            ("say", "chờ ack #0")
+        );
+        assert_eq!(sent.args, ["{\n  \"from\": \"An\"\n}", "chào An"]);
+        assert_eq!(sent.preview, r#"{"from": "An"}, chào An"#);
+        // Ack hiện dưới tên event đã emit.
+        let ack = &s.sio.log[3];
+        assert_eq!((ack.title.as_str(), ack.note.as_str()), ("say", "ack #0"));
+        assert_eq!(ack.args, ["{\n  \"ok\": true\n}"]);
+        let news = &s.sio.log[4];
+        assert_eq!(news.note, "server chờ ack #4");
+        assert_eq!(news.preview, "x, 2");
+        assert_eq!(news.time.len(), 8, "{}", news.time);
+
+        s.sio_disconnect();
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(id, SioCommand::Disconnect)
+        );
+        s.receive_sio(id, SioEvent::Closed("đã ngắt kết nối".into()));
+        assert_eq!(s.sio.conn, None);
+        assert!(!s.sio.connected);
+        let last = s.sio.log.back().unwrap();
+        assert_eq!(
+            (last.dir, last.title.as_str()),
+            (SioDir::Info, "Đã ngắt kết nối")
+        );
+        assert_eq!(last.args, ["đã ngắt kết nối"]);
+    }
+
+    #[test]
+    fn emit_needs_connection_event_name_and_valid_json_args() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        s.sio_emit();
+        assert!(s.sio_outbox.is_empty());
+        assert!(s.status.take().unwrap().is_error);
+
+        connected(&mut s, chat);
+        s.editor.sio.event = "  ".into();
+        s.sio_emit();
+        assert!(s.sio_outbox.is_empty());
+        assert!(s.status.take().unwrap().is_error);
+
+        s.editor.sio.event = "say".into();
+        s.editor.sio.args = vec![SioArg::text("ok"), SioArg::json("{sai")];
+        s.sio_emit();
+        assert!(s.sio_outbox.is_empty());
+        let st = s.status.take().unwrap();
+        assert!(st.is_error && st.text.contains("Arg 2"), "{}", st.text);
+
+        // Không có Arg: emit không tham số.
+        s.editor.sio.args.clear();
+        s.sio_emit();
+        assert!(matches!(
+            s.sio_outbox.pop(),
+            Some(SioOut::Command(_, SioCommand::Emit { args, .. })) if args.is_empty()
+        ));
+    }
+
+    #[test]
+    fn events_tab_list_hides_other_events_and_counts_them() {
+        let (mut s, chat, _) = sio_state();
+        let id = connected(&mut s, chat);
+        let ev = |name: &str| SioEvent::Event {
+            name: name.into(),
+            args: vec![],
+            ack_id: None,
+        };
+        s.receive_sio(id, ev("a"));
+        assert_eq!(
+            s.sio.log.back().unwrap().title,
+            "a",
+            "danh sách rỗng: hiện mọi event"
+        );
+
+        s.editor.sio.listen = vec![
+            SioListen::new("news"),
+            SioListen {
+                name: "a".into(),
+                enabled: false,
+            },
+        ];
+        s.receive_sio(id, ev("a"));
+        s.receive_sio(id, ev("news"));
+        s.receive_sio(id, ev("b"));
+        let titles: Vec<&str> = s.sio.log.iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(&titles[2..], ["a", "news"]);
+        assert_eq!(s.sio.hidden, 2);
+    }
+
+    #[test]
+    fn response_filter_and_search() {
+        let (mut s, chat, _) = sio_state();
+        let id = connected(&mut s, chat);
+        s.receive_sio(
+            id,
+            SioEvent::Sent {
+                name: "say".into(),
+                args: strs(&[r#""Hà Nội""#]),
+                ack_id: None,
+            },
+        );
+        s.receive_sio(
+            id,
+            SioEvent::Event {
+                name: "news".into(),
+                args: strs(&[r#"{"city":"Huế"}"#]),
+                ack_id: None,
+            },
+        );
+        let all = s.sio.visible();
+        assert_eq!(all.len(), 4);
+        s.sio.filter = SioFilter::Sent;
+        assert_eq!(s.sio.visible(), [2]);
+        s.sio.filter = SioFilter::Received;
+        assert_eq!(s.sio.visible(), [3]);
+        s.sio.filter = SioFilter::All;
+        s.sio.search = "HUẾ".into();
+        assert_eq!(
+            s.sio.visible(),
+            [3],
+            "tìm cả trong tham số, không phân biệt hoa thường"
+        );
+        s.sio.search = "say".into();
+        assert_eq!(s.sio.visible(), [2]);
+        s.sio.search = "không có".into();
+        assert!(s.sio.visible().is_empty());
+    }
+
+    #[test]
+    fn selecting_another_request_disconnects_and_clears_log() {
+        let (mut s, chat, ping) = sio_state();
+        s.select(chat);
+        s.sio_connect();
+        let SioOut::Connect(id, _) = s.sio_outbox.remove(0) else {
+            panic!()
+        };
+        s.select(chat); // chọn lại chính nó: giữ kết nối
+        assert_eq!(s.sio.conn, Some(id));
+        assert!(s.sio_outbox.is_empty());
+
+        s.select(ping);
+        assert_eq!(
+            s.sio_outbox.remove(0),
+            SioOut::Command(id, SioCommand::Disconnect)
+        );
+        assert_eq!(s.sio.conn, None);
+        assert!(s.sio.log.is_empty());
+        // Sự kiện đến muộn của kết nối đã bỏ không làm gì.
+        s.receive_sio(id, SioEvent::Closed("x".into()));
+        assert!(s.sio.log.is_empty());
+    }
+
+    #[test]
+    fn connect_error_and_unexpected_close_are_errors() {
+        let (mut s, chat, _) = sio_state();
+        s.select(chat);
+        s.sio_connect();
+        let SioOut::Connect(id, _) = s.sio_outbox.remove(0) else {
+            panic!()
+        };
+        s.receive_sio(id, SioEvent::ConnectError("unauthorized".into()));
+        s.receive_sio(id, SioEvent::Closed("server từ chối namespace".into()));
+        let last: Vec<SioDir> = s.sio.log.iter().skip(1).map(|l| l.dir).collect();
+        assert_eq!(last, [SioDir::Error, SioDir::Error]);
+        assert_eq!(s.sio.log[1].args, ["unauthorized"]);
+        assert_eq!(s.sio.log[1].note, "connect_error");
+    }
+
+    #[test]
+    fn sio_log_is_capped_in_lines_and_size() {
+        let mut log = SioState::default();
+        for i in 0..MAX_SIO_LINES + 5 {
+            log.push(SioDir::In, format!("e{i}"), "", &[]);
+        }
+        assert_eq!(log.log.len(), MAX_SIO_LINES);
+        assert_eq!(log.dropped, 5);
+        assert_eq!(log.log[0].title, "e5");
+
+        let big = format!("\"{}\"", "ạ".repeat(MAX_SIO_TEXT));
+        log.push(SioDir::In, "big", "", std::slice::from_ref(&big));
+        let line = log.log.back().unwrap();
+        assert!(
+            line.args[0].len() < MAX_SIO_TEXT + 100,
+            "{}",
+            line.args[0].len()
+        );
+        assert!(line.args[0].ends_with(&format!("(cắt, tổng {} byte)", big.len())));
+        assert!(line.preview.chars().count() <= SIO_PREVIEW_CHARS + 1);
+        log.clear();
+        assert!(log.log.is_empty() && log.dropped == 0 && log.hidden == 0);
+    }
+
+    #[test]
+    fn clock_is_hh_mm_ss() {
+        let t = clock();
+        let parts: Vec<u32> = t.split(':').map(|p| p.parse().unwrap()).collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[0] < 24 && parts[1] < 60 && parts[2] < 61, "{t}");
     }
 }

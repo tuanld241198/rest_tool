@@ -3,6 +3,12 @@
 //! Server chạy trên một thread riêng với runtime riêng, nên dùng được cả
 //! trong test async lẫn test đồng bộ (ví dụ test chạy binary CLI).
 
+mod sio;
+mod ws;
+
+pub use sio::{SioServer, socketio_server};
+pub use ws::{WsServer, ws_server};
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -66,6 +72,26 @@ fn router() -> Router {
         .route("/slow/{ms}", get(slow))
         .route("/inspect", any(inspect))
         .route("/inspect/{*rest}", any(inspect))
+        .route("/json/{kb}", get(big_json))
+}
+
+/// Mảng JSON viết liền một dòng, khoảng `kb` KB (đo RAM khi hiển thị response lớn).
+async fn big_json(Path(kb): Path<usize>) -> impl IntoResponse {
+    let mut s = String::with_capacity(kb * 1024 + 64);
+    s.push('[');
+    let mut i = 0usize;
+    while s.len() < kb * 1024 {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&format!(
+            r#"{{"id":{i},"name":"item {i}","tags":["a","b"],"ok":true,"score":{}.5}}"#,
+            i * 3
+        ));
+        i += 1;
+    }
+    s.push(']');
+    ([("content-type", "application/json")], s)
 }
 
 async fn inspect(

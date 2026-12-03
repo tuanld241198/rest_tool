@@ -8,4 +8,6 @@ publish.workspace = true
 [dependencies]
 axum = "0.8.9"
 serde_json = "1.0.154"
+socketioxide = { version = "0.18.9", default-features = false }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time"] }
+tungstenite = "0.30"

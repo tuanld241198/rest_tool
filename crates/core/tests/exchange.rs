@@ -37,6 +37,7 @@ fn rich() -> Collection {
             }),
             body_kind: Some(BodyKind::Json),
             form: Vec::new(),
+            socketio: None,
         },
     )
     .unwrap();
@@ -478,4 +479,100 @@ fn file_helpers_write_and_read() {
         Err(ExchangeError::Collection(_))
     ));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn with_socketio() -> Collection {
+    let mut c = Collection::new("SIO");
+    c.add_request(
+        None,
+        "Chat",
+        RequestSpec {
+            method: rest_tool_core::SOCKET_IO.into(),
+            url: "{{base_url}}/chat".into(),
+            headers: vec![Header::new("X-A", "1")],
+            socketio: Some(Box::new(rest_tool_core::SocketIoSpec {
+                path: "/io".into(),
+                namespace: "/admin".into(),
+                auth: "{\"token\": \"<bí mật>\"}".into(),
+                event: "gửi tin".into(),
+                args: vec![
+                    rest_tool_core::SioArg::json("{\n  \"b\": 1,\n  \"a\": \"&\"\n}"),
+                    rest_tool_core::SioArg::text("<chữ> & \"nháy\""),
+                ],
+                ack: true,
+                listen: vec![
+                    rest_tool_core::SioListen::new("tin mới"),
+                    rest_tool_core::SioListen {
+                        name: "tắt".into(),
+                        enabled: false,
+                    },
+                ],
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    c.add_request(
+        None,
+        "Mặc định",
+        RequestSpec {
+            method: rest_tool_core::SOCKET_IO.into(),
+            url: "http://h".into(),
+            socketio: Some(Default::default()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    c
+}
+
+#[test]
+fn socketio_requests_round_trip_json_and_xml() {
+    let c = with_socketio();
+    for f in [Format::Json, Format::Xml] {
+        assert_eq!(round_trip(&c, f).items, c.items, "{f:?}");
+    }
+    let xml = exchange::export(&c, Format::Xml).unwrap().text;
+    assert!(xml.contains("<socketio ack=\"true\">"), "{xml}");
+    assert!(xml.contains("<namespace>/admin</namespace>"), "{xml}");
+    assert!(xml.contains("<arg type=\"json\">"), "{xml}");
+    assert!(
+        xml.contains("<listen enabled=\"false\">tắt</listen>"),
+        "{xml}"
+    );
+    assert!(xml.contains("<arg type=\"json\">"), "{xml}");
+    assert!(
+        xml.contains("<listen enabled=\"false\">tắt</listen>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn postman_export_warns_about_socketio() {
+    let out = exchange::export(&with_socketio(), Format::Postman).unwrap();
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("2 request Socket.IO")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn request_without_socketio_field_loads_and_is_not_written() {
+    let spec: RequestSpec = serde_json::from_str(r#"{"method":"GET","url":"http://h"}"#).unwrap();
+    assert_eq!(spec.socketio, None);
+    let text = serde_json::to_string(&spec).unwrap();
+    assert!(!text.contains("socketio"), "{text}");
+    // Cấu hình rỗng chỉ ghi `{}`.
+    let spec = RequestSpec {
+        socketio: Some(Default::default()),
+        ..spec
+    };
+    assert!(
+        serde_json::to_string(&spec)
+            .unwrap()
+            .contains(r#""socketio":{}"#)
+    );
 }

@@ -8,14 +8,15 @@
 | 004 | [Giao diện egui](tasks/004-gui.md) | Xong — [report](../reports/004-gui.md) |
 | 005 | Tab Auth (Bearer/JWT), chọn kiểu body (text/json/xml/form/multipart), Content-Type tự động | Xong trên nhánh — [report](../reports/005-auth-body-type.md) |
 | 005c | Hộp thoại chọn file (dòng file multipart, mở collection) | Xong trên nhánh — [report](../reports/005c-hop-thoai-chon-file.md) |
-| 005b | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Chưa làm |
-| 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Chưa làm |
+| 005b | WebSocket: kết nối, gửi/nhận text & binary, đóng kết nối | Lớp WS trong core xong ở task 015; chưa có giao diện WS thuần |
+| 006 | Socket.IO v4: handshake, emit/on event, namespace, ack | Làm ở task 015 (GUI) |
 | 007 | [Biến môi trường (`{{base_url}}`) cho collection](tasks/007-environments.md) | Xong trên nhánh — [report](../reports/007-environments.md) |
 | 008 | [Cài đặt: proxy Tắt / Tuỳ chỉnh / Tự phát hiện](tasks/008-settings-proxy.md) | Xong trên nhánh — [report](../reports/008-settings-proxy.md) |
 | 009 | [Quy trình release: nhánh `release_<version>` từ master, bản cài Inno Setup](tasks/009-release.md) | Xong trên nhánh — [report](../reports/009-release.md) |
 | 010 | [Đo và giảm RAM GUI (trả working set khi rảnh)](tasks/010-giam-ram-gui.md) | Xong trên nhánh — [report](../reports/010-giam-ram-gui.md) |
 | 013 | [Export / import collection: JSON, XML, Postman](tasks/013-export-import.md) | Xong trên nhánh — [report](../reports/013-export-import.md) |
 | 014 | [Import file export của Yaak](tasks/014-import-yaak.md) | Xong trên nhánh — [report](../reports/014-import-yaak.md) |
+| 015 | [Socket.IO trong GUI: kết nối, emit/ack, log event](tasks/015-socketio.md) | Xong trên nhánh — [report](../reports/015-socketio.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

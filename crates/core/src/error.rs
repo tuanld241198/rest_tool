@@ -20,6 +20,12 @@ pub enum Error {
     #[error("cấu hình proxy không hợp lệ: {0}")]
     Proxy(String),
 
+    #[error("lỗi WebSocket: {0}")]
+    WebSocket(String),
+
+    #[error("lỗi Socket.IO: {0}")]
+    SocketIo(String),
+
     #[error("lỗi HTTP: {0}")]
     Http(#[from] reqwest::Error),
 }

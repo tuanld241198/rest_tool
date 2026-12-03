@@ -19,7 +19,7 @@ use crate::config;
 use crate::file_dialog;
 use crate::state::{
     AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
-    PickTarget, ResponseState, Search, SioDir, SioFilter, SioOut,
+    PickTarget, ResponseState, ResponseView, Search, SioDir, SioFilter, SioOut,
 };
 use crate::theme::{self, Palette};
 use crate::trim::{self, Trimmer};
@@ -132,6 +132,8 @@ impl eframe::App for App {
         if let Some(deadline) = self.autoquit {
             let now = Instant::now();
             if now >= deadline {
+                #[cfg(feature = "heap-stats")]
+                crate::heapstat::dump();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(deadline - now);
@@ -1633,47 +1635,13 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             }
 
             let mut scrolled = false;
-            ScrollArea::both()
+            let area = ScrollArea::both()
                 .id_salt("response-scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| match tab {
-                    ResponseTab::Body => {
-                        let search = &s.search;
-                        let active = search.open && !search.matches.is_empty();
-                        let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
-                        let color_json = v.is_json;
-                        let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                            ui.painter().layout_job(code_job(
-                                ui,
-                                buf.as_str(),
-                                wrap,
-                                color_json,
-                                marks,
-                                search.current,
-                                &[],
-                            ))
-                        };
-                        let mut text: &str = &v.body;
-                        let out = TextEdit::multiline(&mut text)
-                            .code_editor()
-                            .desired_width(f32::INFINITY)
-                            .layouter(&mut layouter)
-                            .show(ui);
-                        if active
-                            && search.scroll_pending
-                            && let Some(&(start, _)) = search.matches.get(search.current)
-                        {
-                            let ci = v.body[..start].chars().count();
-                            let rect = out
-                                .galley
-                                .pos_from_cursor(CCursor::new(ci))
-                                .translate(out.galley_pos.to_vec2())
-                                .expand(24.0);
-                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                            scrolled = true;
-                        }
-                    }
-                    ResponseTab::Headers => {
+                .auto_shrink([false, false]);
+            match tab {
+                ResponseTab::Body => scrolled = response_body(ui, area, v, &s.search),
+                ResponseTab::Headers => {
+                    area.show(ui, |ui| {
                         egui::Grid::new("resp-headers")
                             .num_columns(2)
                             .striped(true)
@@ -1684,8 +1652,9 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                                     ui.end_row();
                                 }
                             });
-                    }
-                });
+                    });
+                }
+            }
 
             if scrolled {
                 s.search.scroll_pending = false;
@@ -1696,6 +1665,64 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             }
         }
     }
+}
+
+/// Body response: chỉ dựng chữ cho các dòng đang thấy (`show_rows`), mỗi dòng một label chọn được
+/// chữ. Dựng cả body trong một ô text tốn ~200 byte mỗi ký tự (body 512 KB → hơn 100 MB heap).
+/// Trả về true nếu đã cuộn tới chỗ khớp tìm kiếm đang chọn.
+fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Search) -> bool {
+    let active = search.open && !search.matches.is_empty();
+    let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
+    // Chỗ khớp cần cuộn tới: dòng của nó, cuộn dọc sẵn cho dòng đó vào giữa khung.
+    let target = (active && search.scroll_pending)
+        .then(|| marks.get(search.current))
+        .flatten()
+        .map(|&(start, _)| (v.row_of(start), start));
+    let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+    let step = row_h + ui.spacing().item_spacing.y;
+    let area = match target {
+        Some((row, _)) => {
+            let half = ui.available_height() / 2.0;
+            area.vertical_scroll_offset((row as f32 * step - half).max(0.0))
+        }
+        None => area,
+    };
+    let mut scrolled = false;
+    let mut row_marks = Vec::new();
+    area.show_rows(ui, row_h, v.rows.len(), |ui, range| {
+        for i in range {
+            let (s, e) = v.row(i);
+            // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
+            row_marks.clear();
+            let mut current = usize::MAX;
+            let first = marks.partition_point(|m| m.1 <= s);
+            for (k, &(ms, me)) in marks.iter().enumerate().skip(first) {
+                if ms >= e {
+                    break;
+                }
+                if k == search.current {
+                    current = row_marks.len();
+                }
+                row_marks.push((ms.max(s) - s, me.min(e) - s));
+            }
+            let line = &v.body[s..e];
+            let job = code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+            let galley = ui.painter().layout_job(job);
+            let resp = ui.add(egui::Label::new(galley.clone()).extend());
+            if let Some((row, start)) = target
+                && row == i
+            {
+                let ci = v.body[s..start.max(s)].chars().count();
+                let rect = galley
+                    .pos_from_cursor(CCursor::new(ci))
+                    .translate(resp.rect.min.to_vec2())
+                    .expand(24.0);
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                scrolled = true;
+            }
+        }
+    });
+    scrolled
 }
 
 /// Khung Response của Socket.IO (như Postman): trạng thái, ô tìm, lọc Tất cả/Đã gửi/Đã nhận, xoá;
@@ -2620,6 +2647,38 @@ mod tests {
     }
 
     /// Luồng thật: Ctrl+F → gõ từ khoá → Enter (kế tiếp) → Shift+Enter (trước) → Esc (đóng).
+    #[test]
+    fn search_scrolls_to_match_on_far_row_of_long_body() {
+        // Body 5.000 dòng: chỉ các dòng đang thấy được dựng; chỗ khớp ở dòng cuối vẫn phải cuộn tới.
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        let mut body: String = (0..5000).map(|i| format!("dòng {i}\n")).collect();
+        body.push_str("ĐÍCH ở cuối");
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "text/plain")],
+                size_bytes: body.len(),
+                body,
+                elapsed_ms: 1,
+            }),
+        );
+        frame(&ctx, &mut s, vec![]);
+        s.search.open = true;
+        s.search.query = "đích".into();
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.search.matches.len(), 1);
+        frame(&ctx, &mut s, vec![]);
+        assert!(
+            !s.search.scroll_pending,
+            "dòng chứa chỗ khớp phải được dựng và cuộn tới"
+        );
+    }
+
     #[test]
     fn ctrl_f_searches_response_body() {
         let ctx = egui::Context::default();

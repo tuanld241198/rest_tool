@@ -249,6 +249,62 @@ pub struct ResponseView {
     pub truncated: bool,
     /// Body là JSON: hiển thị có tô màu key/giá trị.
     pub is_json: bool,
+    /// Byte đầu của từng dòng hiển thị (xem `display_rows`). Giao diện chỉ dựng chữ cho các dòng
+    /// đang thấy trên màn hình thay vì cả body (dựng cả body 512 KB tốn hơn 100 MB).
+    pub rows: Vec<u32>,
+}
+
+/// Dòng dài hơn mức này được cắt thành nhiều dòng hiển thị (JSON/HTML viết liền một dòng).
+pub const MAX_ROW_BYTES: usize = 1024;
+
+/// Byte đầu của từng dòng hiển thị: tách theo `\n`, dòng dài cắt mỗi `MAX_ROW_BYTES` (đúng ranh giới ký tự).
+pub fn display_rows(body: &str) -> Vec<u32> {
+    let mut rows = vec![0u32];
+    let mut start = 0;
+    for line in body.split_inclusive('\n') {
+        let end = start + line.len();
+        let mut s = start;
+        while end - s > MAX_ROW_BYTES + 1 {
+            let mut cut = s + MAX_ROW_BYTES;
+            while !body.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            rows.push(cut as u32);
+            s = cut;
+        }
+        if end < body.len() {
+            rows.push(end as u32);
+        }
+        start = end;
+    }
+    rows.shrink_to_fit();
+    rows
+}
+
+impl ResponseView {
+    /// Khoảng byte [đầu, cuối) của dòng hiển thị `i`, không gồm `\r\n` ở cuối.
+    pub fn row(&self, i: usize) -> (usize, usize) {
+        let s = self.rows[i] as usize;
+        let mut e = self
+            .rows
+            .get(i + 1)
+            .map_or(self.body.len(), |&n| n as usize);
+        let b = self.body.as_bytes();
+        if e > s && b[e - 1] == b'\n' {
+            e -= 1;
+            if e > s && b[e - 1] == b'\r' {
+                e -= 1;
+            }
+        }
+        (s, e)
+    }
+
+    /// Dòng hiển thị chứa byte `at`.
+    pub fn row_of(&self, at: usize) -> usize {
+        self.rows
+            .partition_point(|&s| s as usize <= at)
+            .saturating_sub(1)
+    }
 }
 
 impl ResponseView {
@@ -286,6 +342,7 @@ impl ResponseView {
             elapsed_ms: data.elapsed_ms,
             size_bytes: data.size_bytes,
             headers: data.headers,
+            rows: display_rows(&body),
             body,
             truncated,
             is_json,
@@ -1691,6 +1748,39 @@ mod tests {
         s.send();
         assert!(s.outbox.is_empty());
         assert!(s.status.unwrap().is_error);
+    }
+
+    #[test]
+    fn display_rows_split_lines_and_chunk_long_ones() {
+        let v = ResponseView::from_data(data("a\r\nbc\n\nd", "text/plain"));
+        assert_eq!(v.rows, vec![0, 3, 6, 7]);
+        let rows: Vec<_> = (0..v.rows.len())
+            .map(|i| {
+                let (s, e) = v.row(i);
+                &v.body[s..e]
+            })
+            .collect();
+        assert_eq!(rows, ["a", "bc", "", "d"]);
+        assert_eq!(v.row_of(0), 0);
+        assert_eq!(v.row_of(4), 1);
+        assert_eq!(v.row_of(7), 3);
+
+        // Một dòng rất dài (chữ 2 byte) cắt thành nhiều dòng ≤ MAX_ROW_BYTES, đúng ranh giới ký tự.
+        let long = "é".repeat(MAX_ROW_BYTES * 2);
+        let v = ResponseView::from_data(data(&long, "text/plain"));
+        assert!(v.rows.len() >= 4, "{}", v.rows.len());
+        let mut joined = String::new();
+        for i in 0..v.rows.len() {
+            let (s, e) = v.row(i);
+            assert!(e - s <= MAX_ROW_BYTES);
+            joined.push_str(&v.body[s..e]);
+        }
+        assert_eq!(joined, long);
+
+        assert_eq!(
+            ResponseView::from_data(data("", "text/plain")).rows,
+            vec![0]
+        );
     }
 
     #[test]

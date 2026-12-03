@@ -669,6 +669,8 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum EditorTab {
+    /// Query của URL, tách thành dòng tên/giá trị.
+    Params,
     Auth,
     #[default]
     Headers,
@@ -852,6 +854,10 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         AuthMode::Bearer => "Auth (Bearer)".to_string(),
     };
     let n = s.editor.headers.len();
+    let params_label = match crate::query::count(&s.editor.url) {
+        0 => "Params".to_string(),
+        q => format!("Params ({q})"),
+    };
     ui.horizontal(|ui| {
         if sio {
             let args = s.editor.sio.args.len();
@@ -861,6 +867,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                 "Message".into()
             };
             ui.selectable_value(&mut tab, EditorTab::SocketIo, msg);
+            ui.selectable_value(&mut tab, EditorTab::Params, params_label);
             ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
             ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
             ui.selectable_value(&mut tab, EditorTab::SioSettings, "Settings");
@@ -872,6 +879,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             };
             ui.selectable_value(&mut tab, EditorTab::SioEvents, ev);
         } else {
+            ui.selectable_value(&mut tab, EditorTab::Params, params_label);
             ui.selectable_value(&mut tab, EditorTab::Auth, auth_label);
             ui.selectable_value(&mut tab, EditorTab::Headers, format!("Headers ({n})"));
             ui.selectable_value(
@@ -891,6 +899,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         hit: url_hit,
     };
     match tab {
+        EditorTab::Params => changed |= params_editor(ui, &mut s.editor.url, &mut vc),
         EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p, &mut vc),
         EditorTab::Headers => {
             auto_headers_view(ui, &s.editor, &p);
@@ -1458,6 +1467,47 @@ fn form_editor(
     if let Some(i) = remove {
         rows.remove(i);
         changed = true;
+    }
+    changed
+}
+
+/// Tab Params: các dòng tách từ query của URL; sửa dòng nào thì ghi lại vào URL ngay.
+/// Không lưu bản sao param (URL là nguồn duy nhất), chỉ tách khi tab này đang mở.
+fn params_editor(ui: &mut Ui, url: &mut String, vc: &mut VarCtx) -> bool {
+    let mut rows = crate::query::parse(url);
+    let mut changed = false;
+    let mut remove = None;
+    ScrollArea::vertical()
+        .id_salt("params-scroll")
+        .show(ui, |ui| {
+            if rows.is_empty() {
+                ui.weak("URL chưa có query. Thêm dòng ở dưới hoặc gõ ?tên=giá_trị vào URL.");
+            }
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let name_w = (ui.available_width() * 0.32).clamp(140.0, 300.0);
+                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
+                    let value_w = (ui.available_width() - 44.0).max(120.0);
+                    changed |= single(ui, vc, &mut row.value, "Giá trị", value_w).changed();
+                    if ui.small_button("x").on_hover_text("Xoá param").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if ui.button("+ Param").clicked() {
+                rows.push(crate::query::Param {
+                    eq: true,
+                    ..Default::default()
+                });
+                changed = true;
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+        changed = true;
+    }
+    if changed {
+        crate::query::write(url, &rows);
     }
     changed
 }

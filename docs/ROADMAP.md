@@ -17,6 +17,7 @@
 | 013 | [Export / import collection: JSON, XML, Postman](tasks/013-export-import.md) | Xong trên nhánh — [report](../reports/013-export-import.md) |
 | 014 | [Import file export của Yaak](tasks/014-import-yaak.md) | Xong trên nhánh — [report](../reports/014-import-yaak.md) |
 | 015 | [Socket.IO trong GUI: kết nối, emit/ack, log event](tasks/015-socketio.md) | Xong trên nhánh — [report](../reports/015-socketio.md) |
+| 016 | [Tab Params: biến query của URL giống Headers](tasks/016-query-params.md) | Xong trên nhánh — [report](../reports/016-query-params.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

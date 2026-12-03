@@ -2,7 +2,7 @@
 
 - Ngày: 2026-12-03
 - Kết quả verify: **PASS**
-- Nhánh: `claude/20261203-toi-uu-ram` (tách từ dev @ 4916dba)
+- Nhánh: `claude/20261203-toi-uu-ram` (tách từ dev @ 4916dba; đã merge dev @ 0d0c282 sau PR #25, chỉ xung đột file nhật ký, verify lại PASS: binary rest-tool 7.04 MB, json ws 10.1 / priv 114.6 MB)
 
 ## Phân tích CodeGraph (trước khi code)
 

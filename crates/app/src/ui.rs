@@ -856,7 +856,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         AuthMode::Bearer => "Auth (Bearer)".to_string(),
     };
     let n = s.editor.headers.len();
-    let params_label = match crate::query::count(&s.editor.url) {
+    let params_label = match crate::query::count(&s.editor.url) + s.editor.off_params.len() {
         0 => "Params".to_string(),
         q => format!("Params ({q})"),
     };
@@ -901,7 +901,10 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
         hit: url_hit,
     };
     match tab {
-        EditorTab::Params => changed |= params_editor(ui, &mut s.editor.url, &mut vc),
+        EditorTab::Params => {
+            let e = &mut s.editor;
+            changed |= params_editor(ui, &mut e.url, &mut e.off_params, &mut vc);
+        }
         EditorTab::Auth => changed |= auth_editor(ui, &mut s.editor, &p, &mut vc),
         EditorTab::Headers => {
             auto_headers_view(ui, &s.editor, &p);
@@ -1474,9 +1477,15 @@ fn form_editor(
 }
 
 /// Tab Params: các dòng tách từ query của URL; sửa dòng nào thì ghi lại vào URL ngay.
-/// Không lưu bản sao param (URL là nguồn duy nhất), chỉ tách khi tab này đang mở.
-fn params_editor(ui: &mut Ui, url: &mut String, vc: &mut VarCtx) -> bool {
-    let mut rows = crate::query::parse(url);
+/// Param đang bật nằm trong URL (không lưu bản sao), param bỏ tích nằm ở `off`.
+/// Chỉ tách khi tab này đang mở.
+fn params_editor(
+    ui: &mut Ui,
+    url: &mut String,
+    off: &mut Vec<crate::query::Off>,
+    vc: &mut VarCtx,
+) -> bool {
+    let mut rows = crate::query::rows(url, off);
     let mut changed = false;
     let mut remove = None;
     ScrollArea::vertical()
@@ -1487,19 +1496,27 @@ fn params_editor(ui: &mut Ui, url: &mut String, vc: &mut VarCtx) -> bool {
             }
             for (i, row) in rows.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
+                    changed |= ui
+                        .checkbox(&mut row.enabled, "")
+                        .on_hover_text("Bỏ tích: không gửi param này (bỏ khỏi URL)")
+                        .changed();
+                    let p = &mut row.param;
                     let name_w = (ui.available_width() * 0.32).clamp(140.0, 300.0);
-                    changed |= single(ui, vc, &mut row.name, "Tên", name_w).changed();
+                    changed |= single(ui, vc, &mut p.name, "Tên", name_w).changed();
                     let value_w = (ui.available_width() - 44.0).max(120.0);
-                    changed |= single(ui, vc, &mut row.value, "Giá trị", value_w).changed();
+                    changed |= single(ui, vc, &mut p.value, "Giá trị", value_w).changed();
                     if ui.small_button("x").on_hover_text("Xoá param").clicked() {
                         remove = Some(i);
                     }
                 });
             }
             if ui.button("+ Param").clicked() {
-                rows.push(crate::query::Param {
-                    eq: true,
-                    ..Default::default()
+                rows.push(crate::query::Row {
+                    enabled: true,
+                    param: crate::query::Param {
+                        eq: true,
+                        ..Default::default()
+                    },
                 });
                 changed = true;
             }
@@ -1509,7 +1526,7 @@ fn params_editor(ui: &mut Ui, url: &mut String, vc: &mut VarCtx) -> bool {
         changed = true;
     }
     if changed {
-        crate::query::write(url, &rows);
+        crate::query::store(url, off, &rows);
     }
     changed
 }
@@ -2902,6 +2919,36 @@ mod tests {
             s.editor.auto_headers(),
             vec![Header::new("Authorization", "Bearer eyJ.abc.def")]
         );
+    }
+
+    #[test]
+    fn params_tab_renders_on_and_off_rows_without_changing_request() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.url = "http://h/p?a=1&id={{id}}#f".into();
+        s.commit_editor();
+        s.dirty = false;
+        s.editor.off_params = vec![crate::query::Off {
+            pos: 1,
+            param: crate::query::Param {
+                name: "b".into(),
+                value: "2".into(),
+                eq: true,
+            },
+        }];
+        open_tab(&ctx, EditorTab::Params);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        // Vẽ không làm đổi URL / param tắt, không đánh dấu collection đã sửa.
+        assert_eq!(s.editor.url, "http://h/p?a=1&id={{id}}#f");
+        assert_eq!(s.editor.off_params.len(), 1);
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.url,
+            "http://h/p?a=1&id={{id}}#f"
+        );
+        assert!(!s.dirty);
     }
 
     #[test]

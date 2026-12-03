@@ -49,4 +49,7 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 015b: giao diện Socket.IO kiểu Postman (Arg Text/JSON, Settings, Events, Response lọc/tìm/mở rộng); test pass.
 - 2026-12-02 015b: verify -Quick PASS + bench-mem/bench-gui trong ngân sách (target\preview, exe release đang mở); report 015 cập nhật.
 - 2026-12-03 016 XONG: tab Params (query URL) trong GUI, verify PASS, report 016, push claude/20261203-query-params.
+- 2026-12-03 016b XONG: checkbox bật/tắt param (Editor.off_params, không lưu collection như header tắt), verify PASS, push.
+- 2026-12-03 016c XONG: header/param bỏ tích lưu vào collection (RequestSpec.disabled), không mất khi chuyển request; verify PASS, push.
 - 2026-12-03 017 XONG: body response chỉ dựng dòng đang thấy (heap JSON 2 MB 114.66 → 7.01 MB, đỉnh 166 → 9), bench-heap.ps1, verify PASS, push claude/20261203-toi-uu-ram.
+- 2026-12-03 017: merge dev (PR #25: 016b/016c) vào claude/20261203-toi-uu-ram, chỉ xung đột file nhật ký.

@@ -38,6 +38,7 @@ fn rich() -> Collection {
             body_kind: Some(BodyKind::Json),
             form: Vec::new(),
             socketio: None,
+            disabled: None,
         },
     )
     .unwrap();

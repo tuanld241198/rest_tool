@@ -4,9 +4,9 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
-    Auth, BodyKind, Collection, CollectionError, Environment, FormField, Header, Item, ItemId,
-    RequestSpec, ResponseData, SOCKET_IO, SioArg, SioCommand, SioEvent, SocketIoSpec, Variable,
-    parse_curl, prepare, to_curl,
+    Auth, BodyKind, Collection, CollectionError, Disabled, DisabledRow, Environment, FormField,
+    Header, Item, ItemId, RequestSpec, ResponseData, SOCKET_IO, SioArg, SioCommand, SioEvent,
+    SocketIoSpec, Variable, parse_curl, prepare, to_curl,
 };
 
 use rest_tool_core::exchange::{self, Format};
@@ -74,6 +74,9 @@ pub struct Editor {
     pub method: String,
     pub url: String,
     pub headers: Vec<HeaderRow>,
+    /// Param query đang bỏ tích (không nằm trong URL). Như header tắt: chỉ sống trong editor,
+    /// không ghi vào collection. Param đang bật nằm trong `url`.
+    pub off_params: Vec<crate::query::Off>,
     pub body: String,
     pub timeout_ms: Option<u64>,
     pub auth: AuthMode,
@@ -92,6 +95,7 @@ impl Default for Editor {
             method: "GET".into(),
             url: String::new(),
             headers: Vec::new(),
+            off_params: Vec::new(),
             body: String::new(),
             timeout_ms: None,
             auth: AuthMode::None,
@@ -109,19 +113,45 @@ impl Editor {
             Some(Auth::Bearer { token }) => (AuthMode::Bearer, token.clone()),
             None => (AuthMode::None, String::new()),
         };
+        let mut headers: Vec<HeaderRow> = spec
+            .headers
+            .iter()
+            .map(|h| HeaderRow {
+                enabled: true,
+                name: h.name.clone(),
+                value: h.value.clone(),
+            })
+            .collect();
+        let mut off_params = Vec::new();
+        if let Some(d) = spec.disabled.as_deref() {
+            // `pos` tăng dần (xem `to_spec`), chèn lần lượt là về đúng chỗ.
+            for r in &d.headers {
+                let row = HeaderRow {
+                    enabled: false,
+                    name: r.name.clone(),
+                    value: r.value.clone(),
+                };
+                headers.insert(r.pos.min(headers.len()), row);
+            }
+            off_params = d
+                .params
+                .iter()
+                .map(|r| crate::query::Off {
+                    pos: r.pos,
+                    param: crate::query::Param {
+                        name: r.name.clone(),
+                        value: r.value.clone(),
+                        eq: true,
+                    },
+                })
+                .collect();
+        }
         Self {
             name: name.to_string(),
             method: spec.method.clone(),
             url: spec.url.clone(),
-            headers: spec
-                .headers
-                .iter()
-                .map(|h| HeaderRow {
-                    enabled: true,
-                    name: h.name.clone(),
-                    value: h.value.clone(),
-                })
-                .collect(),
+            headers,
+            off_params,
             body: spec.body.clone().unwrap_or_default(),
             timeout_ms: spec.timeout_ms,
             auth,
@@ -146,17 +176,39 @@ impl Editor {
         self.method.eq_ignore_ascii_case(SOCKET_IO)
     }
 
-    /// Header tắt hoặc không có tên bị bỏ; body rỗng nghĩa là không có body.
+    /// Header không có tên bị bỏ; header / param bỏ tích vào `disabled` (lưu nhưng không gửi);
+    /// body rỗng nghĩa là không có body.
     pub fn to_spec(&self) -> RequestSpec {
+        let mut headers = Vec::new();
+        let mut off = Disabled::default();
+        for h in &self.headers {
+            let name = h.name.trim();
+            // Vị trí tính trên các dòng được lưu, để dòng tắt hiện lại đúng chỗ.
+            let pos = headers.len() + off.headers.len();
+            if !h.enabled && !(name.is_empty() && h.value.is_empty()) {
+                off.headers.push(DisabledRow {
+                    pos,
+                    name: name.to_string(),
+                    value: h.value.clone(),
+                });
+            } else if h.enabled && !name.is_empty() {
+                headers.push(Header::new(name, h.value.clone()));
+            }
+        }
+        off.params = self
+            .off_params
+            .iter()
+            .map(|o| DisabledRow {
+                pos: o.pos,
+                name: o.param.name.clone(),
+                value: o.param.value.clone(),
+            })
+            .collect();
         RequestSpec {
             method: self.method.clone(),
             url: self.url.trim().to_string(),
-            headers: self
-                .headers
-                .iter()
-                .filter(|h| h.enabled && !h.name.trim().is_empty())
-                .map(|h| Header::new(h.name.trim(), h.value.clone()))
-                .collect(),
+            headers,
+            disabled: (!off.is_empty()).then(|| Box::new(off)),
             body: (!self.body.is_empty()).then(|| self.body.clone()),
             timeout_ms: self.timeout_ms,
             auth: match self.auth {
@@ -1595,6 +1647,55 @@ mod tests {
         assert_eq!(spec.url, "http://h");
         assert_eq!(spec.headers, vec![Header::new("A", "1")]);
         assert_eq!(spec.body, None);
+    }
+
+    #[test]
+    fn unchecked_header_and_param_survive_switching_request_and_are_not_sent() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.editor.url = "http://h/users?a=1&b=2".into();
+        s.editor.headers.insert(
+            0,
+            HeaderRow {
+                enabled: true,
+                name: "X-Off".into(),
+                value: "1".into(),
+            },
+        );
+        // Bỏ tích header X-Off và param b (như bấm checkbox).
+        s.editor.headers[0].enabled = false;
+        let mut rows = crate::query::rows(&s.editor.url, &s.editor.off_params);
+        rows[1].enabled = false;
+        let e = &mut s.editor;
+        crate::query::store(&mut e.url, &mut e.off_params, &rows);
+        s.commit_editor();
+        assert!(s.dirty);
+
+        s.select(ping);
+        s.select(list);
+        let names: Vec<_> = s
+            .editor
+            .headers
+            .iter()
+            .map(|h| (h.name.as_str(), h.enabled))
+            .collect();
+        assert_eq!(names, [("X-Off", false), ("Accept", true)]);
+        let rows = crate::query::rows(&s.editor.url, &s.editor.off_params);
+        let ps: Vec<_> = rows
+            .iter()
+            .map(|r| (r.param.name.as_str(), r.enabled))
+            .collect();
+        assert_eq!(ps, [("a", true), ("b", false)]);
+
+        // Không gửi: header và URL của spec không có dòng tắt; curl cũng không.
+        let spec = &s.collection.request(list).unwrap().spec;
+        assert_eq!(spec.url, "http://h/users?a=1");
+        assert_eq!(
+            spec.headers,
+            vec![Header::new("Accept", "application/json")]
+        );
+        let curl = s.copy_as_curl();
+        assert!(!curl.contains("X-Off") && !curl.contains("b=2"), "{curl}");
     }
 
     #[test]

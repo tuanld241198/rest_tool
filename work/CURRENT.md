@@ -34,5 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261203-toi-uu-ram (task 017).
-- Tạo PR thứ hai cho claude/20261203-query-params (016b checkbox + 016c lưu dòng tắt chưa vào dev).
+- Tạo PR cho nhánh claude/20261203-toi-uu-ram (task 017; đã merge dev sau PR #25).

@@ -6,6 +6,7 @@ mod config;
 mod file_dialog;
 mod fonts;
 mod json;
+mod query;
 mod state;
 mod theme;
 mod trim;

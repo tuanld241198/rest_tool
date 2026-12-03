@@ -74,6 +74,9 @@ pub struct Editor {
     pub method: String,
     pub url: String,
     pub headers: Vec<HeaderRow>,
+    /// Param query đang bỏ tích (không nằm trong URL). Như header tắt: chỉ sống trong editor,
+    /// không ghi vào collection. Param đang bật nằm trong `url`.
+    pub off_params: Vec<crate::query::Off>,
     pub body: String,
     pub timeout_ms: Option<u64>,
     pub auth: AuthMode,
@@ -92,6 +95,7 @@ impl Default for Editor {
             method: "GET".into(),
             url: String::new(),
             headers: Vec::new(),
+            off_params: Vec::new(),
             body: String::new(),
             timeout_ms: None,
             auth: AuthMode::None,
@@ -122,6 +126,7 @@ impl Editor {
                     value: h.value.clone(),
                 })
                 .collect(),
+            off_params: Vec::new(),
             body: spec.body.clone().unwrap_or_default(),
             timeout_ms: spec.timeout_ms,
             auth,

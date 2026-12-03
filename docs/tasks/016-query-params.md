@@ -18,7 +18,11 @@ Người dùng yêu cầu (2026-12-03): có mục hiển thị các biến query
 4. Sửa/thêm/xoá param chỉ đổi phần query, giữ fragment — `edit_add_remove_rewrites_query_only`.
 5. Dòng mới / dòng đang xoá tên không biến mất ở khung hình sau — `new_empty_row_survives_reparse`.
 6. `&`, `#` (và `=` trong tên) gõ vào ô được mã hoá, không làm vỡ query — `special_chars_typed_are_escaped`.
+7. (016b) Checkbox như Headers: bỏ tích thì param rời URL nhưng vẫn hiện đúng chỗ; tích lại thì về chỗ
+   cũ — `unchecking_removes_from_url_and_keeps_position`, `off_param_survives_url_edits_and_all_off_clears_query`.
+8. (016b) Vẽ tab Params (có dòng tắt) không đổi URL, không đánh dấu collection đã sửa —
+   `ui::tests::params_tab_renders_on_and_off_rows_without_changing_request`.
 
 ## Ngoài phạm vi
 
-- Checkbox bật/tắt param (cần lưu param tắt ngoài URL).
+- Lưu param tắt vào collection (header tắt hiện cũng không được lưu; param tắt làm giống vậy).

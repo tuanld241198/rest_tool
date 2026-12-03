@@ -556,6 +556,7 @@ impl Builder {
                 body_kind,
                 form: self.form,
                 socketio: None,
+                disabled: None,
             },
             warnings: self.warnings,
         })

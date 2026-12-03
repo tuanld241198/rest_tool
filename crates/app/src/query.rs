@@ -13,6 +13,60 @@ pub struct Param {
     pub eq: bool,
 }
 
+/// Param đang bỏ tích: không nằm trong URL, nhớ vị trí trong danh sách để hiện đúng chỗ.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Off {
+    pub pos: usize,
+    pub param: Param,
+}
+
+/// Một dòng của tab Params.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Row {
+    pub enabled: bool,
+    pub param: Param,
+}
+
+/// Danh sách dòng: param bật (từ URL) xen param tắt theo vị trí đã nhớ.
+pub fn rows(url: &str, off: &[Off]) -> Vec<Row> {
+    let mut out: Vec<Row> = parse(url)
+        .into_iter()
+        .map(|param| Row {
+            enabled: true,
+            param,
+        })
+        .collect();
+    // `off` luôn được ghi theo thứ tự vị trí tăng dần (xem `store`).
+    for o in off {
+        let at = o.pos.min(out.len());
+        out.insert(
+            at,
+            Row {
+                enabled: false,
+                param: o.param.clone(),
+            },
+        );
+    }
+    out
+}
+
+/// Ghi lại các dòng: dòng bật vào query của URL, dòng tắt vào `off` (kèm vị trí).
+pub fn store(url: &mut String, off: &mut Vec<Off>, rows: &[Row]) {
+    off.clear();
+    let mut on = Vec::with_capacity(rows.len());
+    for (pos, r) in rows.iter().enumerate() {
+        if r.enabled {
+            on.push(r.param.clone());
+        } else {
+            off.push(Off {
+                pos,
+                param: r.param.clone(),
+            });
+        }
+    }
+    write(url, &on);
+}
+
 /// Vị trí query trong URL: (đầu `?`, cuối query = đầu `#` hoặc hết chuỗi).
 fn bounds(url: &str) -> Option<(usize, usize)> {
     let end = url.find('#').unwrap_or(url.len());
@@ -163,6 +217,57 @@ mod tests {
         ps[0].name.clear();
         write(&mut f, &ps);
         assert_eq!(parse(&f).len(), 1);
+    }
+
+    #[test]
+    fn unchecking_removes_from_url_and_keeps_position() {
+        let mut u = "http://h/s?a=1&b=2&c=3#f".to_string();
+        let mut off = Vec::new();
+        let mut rs = rows(&u, &off);
+        rs[1].enabled = false;
+        store(&mut u, &mut off, &rs);
+        assert_eq!(u, "http://h/s?a=1&c=3#f");
+        assert_eq!(
+            off,
+            vec![Off {
+                pos: 1,
+                param: p("b", "2", true)
+            }]
+        );
+
+        // Khung hình sau: dòng tắt vẫn hiện ở giữa, không tích.
+        let rs = rows(&u, &off);
+        let names: Vec<_> = rs
+            .iter()
+            .map(|r| (r.param.name.as_str(), r.enabled))
+            .collect();
+        assert_eq!(names, [("a", true), ("b", false), ("c", true)]);
+
+        // Tích lại: về đúng chỗ cũ trong URL.
+        let mut rs = rs;
+        rs[1].enabled = true;
+        store(&mut u, &mut off, &rs);
+        assert_eq!(u, "http://h/s?a=1&b=2&c=3#f");
+        assert!(off.is_empty());
+    }
+
+    #[test]
+    fn off_param_survives_url_edits_and_all_off_clears_query() {
+        let mut u = "http://h/s?a=1&b=2".to_string();
+        let mut off = Vec::new();
+        let mut rs = rows(&u, &off);
+        for r in &mut rs {
+            r.enabled = false;
+        }
+        store(&mut u, &mut off, &rs);
+        assert_eq!(u, "http://h/s");
+        assert_eq!(off.len(), 2);
+
+        // Người dùng gõ thẳng URL mới: param tắt vẫn còn, vị trí vượt quá thì nằm cuối.
+        u = "http://h/x?z=9".to_string();
+        let rs = rows(&u, &off);
+        let names: Vec<_> = rs.iter().map(|r| r.param.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "z"]);
     }
 
     #[test]

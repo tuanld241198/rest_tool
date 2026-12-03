@@ -50,3 +50,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-02 015b: verify -Quick PASS + bench-mem/bench-gui trong ngân sách (target\preview, exe release đang mở); report 015 cập nhật.
 - 2026-12-03 016 XONG: tab Params (query URL) trong GUI, verify PASS, report 016, push claude/20261203-query-params.
 - 2026-12-03 016b XONG: checkbox bật/tắt param (Editor.off_params, không lưu collection như header tắt), verify PASS, push.
+- 2026-12-03 016c XONG: header/param bỏ tích lưu vào collection (RequestSpec.disabled), không mất khi chuyển request; verify PASS, push.

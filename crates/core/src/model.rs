@@ -134,6 +134,35 @@ pub struct RequestSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Box: request HTTP (đa số) chỉ tốn một con trỏ thay vì cả struct.
     pub socketio: Option<Box<SocketIoSpec>>,
+    /// Header / query param đang bỏ tích: lưu để không mất, nhưng không bao giờ được gửi.
+    /// Box: request không có dòng tắt (đa số) chỉ tốn một con trỏ, file không ghi gì thêm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<Box<Disabled>>,
+}
+
+/// Các dòng đang bỏ tích của một request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Disabled {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<DisabledRow>,
+    /// Query param (param đang bật nằm trong `url`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<DisabledRow>,
+}
+
+impl Disabled {
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty() && self.params.is_empty()
+    }
+}
+
+/// Một dòng bỏ tích, `pos` là vị trí của nó trong danh sách đầy đủ (để hiện lại đúng chỗ).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisabledRow {
+    pub pos: usize,
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
 }
 
 /// Giá trị `method` của request Socket.IO (không phải method HTTP).
@@ -260,6 +289,7 @@ impl Default for RequestSpec {
             body_kind: None,
             form: Vec::new(),
             socketio: None,
+            disabled: None,
         }
     }
 }
@@ -335,5 +365,29 @@ mod tests {
         assert!(text.contains(r#""body_kind":"multipart""#), "{text}");
         let back: RequestSpec = serde_json::from_str(&text).unwrap();
         assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn disabled_rows_are_omitted_when_none_and_round_trip_when_set() {
+        let plain = serde_json::to_string(&RequestSpec::get("http://x")).unwrap();
+        assert!(!plain.contains("disabled"), "{plain}");
+
+        let spec = RequestSpec {
+            disabled: Some(Box::new(Disabled {
+                headers: vec![DisabledRow {
+                    pos: 0,
+                    name: "X-A".into(),
+                    value: "1".into(),
+                }],
+                params: Vec::new(),
+            })),
+            ..RequestSpec::get("http://x")
+        };
+        let text = serde_json::to_string(&spec).unwrap();
+        assert!(
+            text.contains(r#""disabled":{"headers":[{"pos":0,"name":"X-A","value":"1"}]}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<RequestSpec>(&text).unwrap(), spec);
     }
 }

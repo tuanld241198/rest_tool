@@ -23,6 +23,11 @@ Người dùng yêu cầu (2026-12-03): có mục hiển thị các biến query
 8. (016b) Vẽ tab Params (có dòng tắt) không đổi URL, không đánh dấu collection đã sửa —
    `ui::tests::params_tab_renders_on_and_off_rows_without_changing_request`.
 
+9. (016c) Header/param bỏ tích không mất khi chọn request khác rồi quay lại, và không bao giờ được gửi —
+   `state::tests::unchecked_header_and_param_survive_switching_request_and_are_not_sent`.
+10. (016c) `RequestSpec.disabled` không ghi ra file khi rỗng, đi vòng JSON khi có —
+   `model::tests::disabled_rows_are_omitted_when_none_and_round_trip_when_set`.
+
 ## Ngoài phạm vi
 
-- Lưu param tắt vào collection (header tắt hiện cũng không được lưu; param tắt làm giống vậy).
+- Ghi dòng tắt khi export XML / Postman / Yaak.

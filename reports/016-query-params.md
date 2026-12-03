@@ -31,6 +31,12 @@
   param tắt theo vị trí), `store()` (bật → URL, tắt → `Editor.off_params`). Bỏ tích: param rời URL (không
   gửi) nhưng vẫn hiện mờ đúng chỗ; tích lại: về đúng vị trí cũ. Nhãn "Params (n)" đếm cả param tắt.
   Giống header tắt: param tắt không lưu vào collection (mất khi chọn request khác / mở lại app).
+- 016c — người dùng báo header/param bỏ tích bị mất khi chuyển request. Nguyên nhân: `Editor::to_spec`
+  lọc bỏ dòng tắt, `select` dựng lại editor từ spec. Sửa: `RequestSpec.disabled: Option<Box<Disabled>>`
+  (core/model.rs; `Disabled { headers, params: Vec<DisabledRow { pos, name, value }> }`), serde
+  default + skip khi `None` → file cũ đọc được, file không đổi khi không có dòng tắt; request không có
+  dòng tắt chỉ tốn 8 byte. `to_spec` ghi dòng tắt kèm vị trí, `from_spec` chèn lại đúng chỗ. Phần gửi
+  (http/prepare/curl) chỉ đọc `headers`/`url` nên dòng tắt không bao giờ bị gửi.
 
 ## Tiêu chí chấp nhận
 
@@ -44,15 +50,17 @@
 | 6 | `& # =` gõ vào được mã hoá | PASS | `special_chars_typed_are_escaped` |
 | 7 | Checkbox: bỏ tích rời URL, giữ vị trí; tích lại về chỗ cũ | PASS | `unchecking_removes_from_url_and_keeps_position`, `off_param_survives_url_edits_and_all_off_clears_query` |
 | 8 | Vẽ tab Params (có dòng tắt) không đổi URL / không dirty | PASS | `ui::tests::params_tab_renders_on_and_off_rows_without_changing_request` |
+| 9 | (016c) Header/param tắt còn sau khi chọn request khác rồi quay lại, vẫn không gửi (cả Copy as cURL) | PASS | `state::tests::unchecked_header_and_param_survive_switching_request_and_are_not_sent` |
+| 10 | (016c) `disabled` không ghi khi rỗng, đi vòng JSON khi có | PASS | `model::tests::disabled_rows_are_omitted_when_none_and_round_trip_when_set` |
 
 ## Số đo
 
-| Chỉ số | Trước (015) | Sau 016 | Sau 016b | Ngân sách |
-|--------|-------------|---------|----------|-----------|
-| binary rt | 2.43 MB | 2.45 MB | 2.45 MB | 3 MB |
-| RAM đỉnh rt | 7.72 MB | 7.13 MB | 6.7 MB | 12 MB |
-| binary rest-tool | 7.01 MB | 7.02 MB | 7.02 MB | 8 MB |
-| GUI ws idle / big / sent | 6.7 / 9.8 / 6.9 MB | 10.5 / 6.6 / 6.2 MB (đo lại) | 11.8 / 7.9 / 10.9 MB | — |
+| Chỉ số | Trước (015) | Sau 016 | Sau 016b | Sau 016c | Ngân sách |
+|--------|-------------|---------|----------|----------|-----------|
+| binary rt | 2.43 MB | 2.45 MB | 2.45 MB | 2.47 MB | 3 MB |
+| RAM đỉnh rt | 7.72 MB | 7.13 MB | 6.7 MB | 6.51 MB | 12 MB |
+| binary rest-tool | 7.01 MB | 7.02 MB | 7.02 MB | 7.03 MB | 8 MB |
+| GUI ws idle / big / sent | 6.7 / 9.8 / 6.9 MB | 10.5 / 6.6 / 6.2 MB (đo lại) | 11.8 / 7.9 / 10.9 MB | 6.1 / 9.0 / 6.3 MB | — |
 
 016b: `Editor` thêm một `Vec` rỗng (24 byte, không cấp phát khi không có param tắt). ws GUI vẫn trong
 khoảng dao động của các lần đo trước (idle 6.7–11.8 MB); `sent` 10.9 MB so với 6.2 MB là nhiễu đo —
@@ -69,38 +77,38 @@ Không có.
 
 ## Rủi ro / việc còn lại
 
-- Param tắt (như header tắt) không lưu vào collection: mất khi chọn request khác hoặc mở lại app.
-  Muốn lưu thì cần thêm trường vào `RequestSpec` (ảnh hưởng 222 symbol, các định dạng export/import).
+- Dòng tắt lưu trong collection JSON của app; export XML / Postman / Yaak chưa ghi dòng tắt (bị bỏ khi export).
+- Param tắt dạng `?flag` (không `=`) khi lưu rồi mở lại sẽ thành `flag=` lúc tích lại.
 - Chưa thử bằng tay trên app thật (quyền điều khiển app bị từ chối); có test logic + test vẽ egui.
 
-## Output verify (016b, lần chạy cuối)
+## Output verify (016c, lần chạy cuối)
 
 ```text
 ==> bench
-binary rt     : 2.45 MB (ngân sách 3 MB)
-RAM đỉnh rt   : 6.7 MB (ngân sách 12 MB, 25 mẫu)
-5000 request, trung bình 0.079 ms/request
+binary rt     : 2.47 MB (ngân sách 3 MB)
+RAM đỉnh rt   : 6.51 MB (ngân sách 12 MB, 29 mẫu)
+5000 request, trung bình 0.108 ms/request
 Trong ngân sách.
 ==> bench-gui
 
 scenario ws_mb ws_peak_mb priv_mb samples
 -------- ----- ---------- ------- -------
-idle     11.80      86.40  109.60      79
-big       7.90      93.00  110.40      77
-sent     10.90      82.60   69.90      83
+idle      6.10      82.70  109.00      80
+big       9.00      75.40   51.60      84
+sent      6.30      67.60  109.40      79
 
 
-binary rest-tool: 7.02 MB (ngân sách 8 MB)
+binary rest-tool: 7.03 MB (ngân sách 8 MB)
 GUI trong ngân sách.
 
 
 step        ok seconds
 ----        -- -------
 fmt       True    0.40
-clippy    True    2.00
-test      True   23.40
-bench     True    1.00
-bench-gui True   93.40
+clippy    True    0.50
+test      True   31.90
+bench     True   51.80
+bench-gui True  109.70
 
 
 VERIFY: PASS
@@ -118,7 +126,8 @@ Có mục hiển thị các biến query của request giống mục Headers.
 - Tab "Params (n)" trong editor (HTTP và Socket.IO): mỗi biến query một dòng Tên/Giá trị, sửa/thêm/xoá ghi thẳng vào URL.
 - Checkbox như Headers: bỏ tích thì param rời URL (không gửi) nhưng vẫn hiện đúng chỗ; tích lại về chỗ cũ.
 - URL là nguồn duy nhất cho param bật (không đổi `RequestSpec`, không bản sao). Giữ nguyên văn `%xx`, `{{biến}}`, `#fragment`.
-- Module `crates/app/src/query.rs` + 8 unit test, 1 test vẽ egui.
+- Header/param bỏ tích được lưu vào collection (`RequestSpec.disabled`, không ghi khi rỗng), không mất khi chuyển request, không bao giờ được gửi.
+- Module `crates/app/src/query.rs` + 8 unit test, 1 test vẽ egui, test chuyển request, test serde.
 
 ## Kiểm tra
 
@@ -130,11 +139,11 @@ Có mục hiển thị các biến query của request giống mục Headers.
 | Chỉ số | Trước | Sau | Ngân sách |
 |--------|-------|-----|-----------|
 | binary rest-tool | 7.01 MB | 7.02 MB | 8 MB |
-| RAM đỉnh rt | 7.72 MB | 6.7 MB | 12 MB |
+| RAM đỉnh rt | 7.72 MB | 6.51 MB | 12 MB |
 
 ## Rủi ro / còn lại
 
-- Param tắt (như header tắt) không lưu vào collection.
+- Export XML / Postman / Yaak chưa ghi dòng tắt.
 
 ## Cách tự thử
 

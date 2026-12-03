@@ -5,6 +5,8 @@
 mod config;
 mod file_dialog;
 mod fonts;
+#[cfg(feature = "heap-stats")]
+mod heapstat;
 mod json;
 mod query;
 mod state;
@@ -17,6 +19,10 @@ mod worker;
 use std::path::PathBuf;
 
 use eframe::egui;
+
+#[cfg(feature = "heap-stats")]
+#[global_allocator]
+static ALLOC: heapstat::Counting = heapstat::Counting;
 
 fn main() -> eframe::Result {
     let path = std::env::args_os()

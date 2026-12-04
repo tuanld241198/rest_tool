@@ -1710,7 +1710,9 @@ fn response_body(
         .flatten()
         .map(|&(start, _)| (v.row_of(start), start));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-    let step = row_h + ui.spacing().item_spacing.y;
+    // Dòng code sát nhau như trình soạn thảo (theme để 7 px giữa các phần tử, quá thưa cho body).
+    // `show_rows` tính bước cuộn theo khoảng cách của `ui` lúc gọi nên đặt trong `scope` bao quanh.
+    let step = row_h + BODY_LINE_GAP;
     let area = match target {
         Some((row, _)) => {
             let half = ui.available_height() / 2.0;
@@ -1726,89 +1728,104 @@ fn response_body(
     let mut scrolled = false;
     let mut toggle = None;
     let mut row_marks = Vec::new();
-    area.show_rows(ui, row_h, v.visible_len(), |ui, range| {
-        for k in range {
-            let i = v.visible_row(k);
-            let (s, e) = v.row(i);
-            // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
-            row_marks.clear();
-            let mut current = usize::MAX;
-            let first = marks.partition_point(|m| m.1 <= s);
-            for (k, &(ms, me)) in marks.iter().enumerate().skip(first) {
-                if ms >= e {
-                    break;
+    ui.scope(|ui| {
+        tight_lines(ui, row_h);
+        area.show_rows(ui, row_h, v.visible_len(), |ui, range| {
+            for k in range {
+                let i = v.visible_row(k);
+                let (s, e) = v.row(i);
+                // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
+                row_marks.clear();
+                let mut current = usize::MAX;
+                let first = marks.partition_point(|m| m.1 <= s);
+                for (k, &(ms, me)) in marks.iter().enumerate().skip(first) {
+                    if ms >= e {
+                        break;
+                    }
+                    if k == search.current {
+                        current = row_marks.len();
+                    }
+                    row_marks.push((ms.max(s) - s, me.min(e) - s));
                 }
-                if k == search.current {
-                    current = row_marks.len();
-                }
-                row_marks.push((ms.max(s) - s, me.min(e) - s));
-            }
-            let line = &v.body[s..e];
-            let mut job = code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
-            let folded = v.folded_end(i);
-            if let Some(end) = folded {
-                // Khối đã thu gọn: "{ … }  (N dòng)".
-                let close = if line.trim_end().ends_with('[') {
-                    "]"
-                } else {
-                    "}"
-                };
-                let n = end - i - 1;
-                job.append(
-                    &format!(" … {close}  ({n} dòng)"),
-                    0.0,
-                    TextFormat {
-                        font_id: font.clone(),
-                        color: p.weak,
-                        ..Default::default()
-                    },
-                );
-            }
-            let galley = ui.painter().layout_job(job);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let (num_rect, _) = ui.allocate_exact_size(vec2(gutter_w, row_h), Sense::hover());
-                if let Some(n) = v.line_no(i) {
-                    ui.painter().text(
-                        num_rect.right_center() - vec2(4.0, 0.0),
-                        Align2::RIGHT_CENTER,
-                        n.to_string(),
-                        font.clone(),
-                        p.weak,
+                let line = &v.body[s..e];
+                let mut job =
+                    code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+                let folded = v.folded_end(i);
+                if let Some(end) = folded {
+                    // Khối đã thu gọn: "{ … }  (N dòng)".
+                    let close = if line.trim_end().ends_with('[') {
+                        "]"
+                    } else {
+                        "}"
+                    };
+                    let n = end - i - 1;
+                    job.append(
+                        &format!(" … {close}  ({n} dòng)"),
+                        0.0,
+                        TextFormat {
+                            font_id: font.clone(),
+                            color: p.weak,
+                            ..Default::default()
+                        },
                     );
                 }
-                let (fold_rect, fold) =
-                    ui.allocate_exact_size(vec2(row_h * 0.8, row_h), Sense::click());
-                if v.fold_opener(i).is_some() {
-                    fold_arrow(ui, fold_rect, folded.is_some(), fold.hovered(), p);
-                    let tip = if folded.is_some() {
-                        "Mở khối"
-                    } else {
-                        "Thu gọn khối"
-                    };
-                    if fold.on_hover_text(tip).clicked() {
-                        toggle = Some(i);
+                let galley = ui.painter().layout_job(job);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let (num_rect, _) =
+                        ui.allocate_exact_size(vec2(gutter_w, row_h), Sense::hover());
+                    if let Some(n) = v.line_no(i) {
+                        ui.painter().text(
+                            num_rect.right_center() - vec2(4.0, 0.0),
+                            Align2::RIGHT_CENTER,
+                            n.to_string(),
+                            font.clone(),
+                            p.weak,
+                        );
                     }
-                }
-                let resp = ui.add(egui::Label::new(galley.clone()).extend());
-                if let Some((row, start)) = target
-                    && row == i
-                {
-                    let ci = v.body[s..start.max(s)].chars().count();
-                    let rect = galley
-                        .pos_from_cursor(CCursor::new(ci))
-                        .translate(resp.rect.min.to_vec2())
-                        .expand(24.0);
-                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                    scrolled = true;
-                }
-            });
-        }
+                    let (fold_rect, fold) =
+                        ui.allocate_exact_size(vec2(row_h * 0.8, row_h), Sense::click());
+                    if v.fold_opener(i).is_some() {
+                        fold_arrow(ui, fold_rect, folded.is_some(), fold.hovered(), p);
+                        let tip = if folded.is_some() {
+                            "Mở khối"
+                        } else {
+                            "Thu gọn khối"
+                        };
+                        if fold.on_hover_text(tip).clicked() {
+                            toggle = Some(i);
+                        }
+                    }
+                    let resp = ui.add(egui::Label::new(galley.clone()).extend());
+                    if let Some((row, start)) = target
+                        && row == i
+                    {
+                        let ci = v.body[s..start.max(s)].chars().count();
+                        let rect = galley
+                            .pos_from_cursor(CCursor::new(ci))
+                            .translate(resp.rect.min.to_vec2())
+                            .expand(24.0);
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        scrolled = true;
+                    }
+                });
+            }
+        });
     });
     (scrolled, toggle)
 }
 
-/// Tam giác thu gọn: ▸ khi đã thu gọn, ▾ khi đang mở (vẽ tay, không cần font có ký tự này).
+/// Khoảng cách dọc giữa hai dòng của body response (px).
+const BODY_LINE_GAP: f32 = 1.0;
+
+/// Dòng body sát nhau như trình soạn thảo: theme để 7 px giữa các phần tử, và `horizontal` giữ
+/// chiều cao tối thiểu = interact_size.y (28 px cho nút bấm) — mỗi dòng sẽ cao gần gấp đôi chữ.
+fn tight_lines(ui: &mut Ui, row_h: f32) {
+    ui.spacing_mut().item_spacing.y = BODY_LINE_GAP;
+    ui.spacing_mut().interact_size.y = row_h;
+}
+
+/// Tam giác thu gọn:▸ khi đã thu gọn, ▾ khi đang mở (vẽ tay, không cần font có ký tự này).
 fn fold_arrow(ui: &Ui, rect: egui::Rect, folded: bool, hovered: bool, p: &Palette) {
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.28;
@@ -2782,6 +2799,30 @@ mod tests {
             !s.search.scroll_pending,
             "dòng chứa chỗ khớp phải được dựng và cuộn tới"
         );
+    }
+
+    #[test]
+    fn body_rows_are_as_tall_as_one_text_line() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut heights = (0.0, 0.0, 0.0);
+        ctx.run_ui(Default::default(), |ui| {
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+            let loose = ui.horizontal(|ui| ui.monospace("x")).response.rect.height();
+            ui.scope(|ui| {
+                tight_lines(ui, row_h);
+                let a = ui.horizontal(|ui| ui.monospace("1")).response.rect;
+                let b = ui.horizontal(|ui| ui.monospace("2")).response.rect;
+                heights = (loose, a.height(), b.top() - a.top());
+            });
+            assert!(row_h > 0.0);
+            heights.0 = loose - row_h;
+        })
+        .drop_without_applying_deltas();
+        let (extra_loose, h, step) = heights;
+        assert!(extra_loose > 5.0, "theme mặc định thưa hơn một dòng chữ");
+        assert!(step - h <= BODY_LINE_GAP + 0.01, "khoảng cách {step} - {h}");
+        assert!(h < 20.0, "mỗi dòng body cao {h} px");
     }
 
     #[test]

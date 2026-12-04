@@ -21,3 +21,5 @@ Người dùng yêu cầu (2026-12-04): response JSON chưa hiển thị số th
 4. Vẽ khi có khối thu gọn; tìm kiếm trong khối thu gọn mở khối và cuộn tới —
    `ui::tests::folded_json_renders_and_search_inside_fold_reveals_it`.
 5. Heap không tăng đáng kể (bench-heap), verify PASS.
+6. (018b) Dòng body sát nhau: cao bằng một dòng chữ, cách nhau 1 px —
+   `ui::tests::body_rows_are_as_tall_as_one_text_line`.

@@ -54,3 +54,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-03 017 XONG: body response chỉ dựng dòng đang thấy (heap JSON 2 MB 114.66 → 7.01 MB, đỉnh 166 → 9), bench-heap.ps1, verify PASS, push claude/20261203-toi-uu-ram.
 - 2026-12-03 017: merge dev (PR #25: 016b/016c) vào claude/20261203-toi-uu-ram, chỉ xung đột file nhật ký.
 - 2026-12-04 018 XONG: số dòng + thu gọn khối JSON trong body response, verify PASS, push claude/20261204-json-so-dong-thu-gon.
+- 2026-12-04 018b XONG: dòng body sát nhau (interact_size 28 + spacing 7 → 16 px/dòng), verify PASS, push.

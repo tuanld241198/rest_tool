@@ -25,6 +25,10 @@
 - `AppState::toggle_fold`, `AppState::reveal_search_target`.
 - `ui.rs` `response_body`: mỗi dòng = cột số dòng (painter, căn phải, màu mờ) + nút tam giác (vẽ tay) +
   nội dung; dòng đã thu gọn thêm `… }  (N dòng)`. Cuộn tới chỗ khớp tính theo dòng đang hiện.
+- 018b — người dùng thấy hai dòng hơi thưa. Nguyên nhân: theme đặt `interact_size.y = 28` (cho nút
+  bấm), `ui.horizontal` của mỗi dòng giữ chiều cao tối thiểu đó, cộng `item_spacing.y = 7`
+  → mỗi dòng 35 px trong khi chữ monospace cao 15 px. Sửa: `tight_lines` (trong `ui.scope` riêng của body)
+  đặt khoảng cách 1 px và chiều cao tối thiểu = một dòng chữ → **35 → 16 px mỗi dòng**.
 
 ## Tiêu chí chấp nhận
 
@@ -35,6 +39,7 @@
 | 3 | Văn bản thường không thu gọn; JSON bị cắt | PASS | `state::tests::plain_text_and_truncated_json_folding` |
 | 4 | Vẽ khối thu gọn; tìm trong khối thu gọn thì mở ra và cuộn tới | PASS | `ui::tests::folded_json_renders_and_search_inside_fold_reveals_it` |
 | 5 | Heap không tăng đáng kể, verify PASS | PASS | bảng dưới |
+| 6 | (018b) Dòng body sát nhau: cao bằng một dòng chữ, cách nhau 1 px (theme thật) | PASS | `ui::tests::body_rows_are_as_tall_as_one_text_line` |
 
 ## Số đo
 
@@ -69,22 +74,22 @@ Không có.
 - Trạng thái thu gọn mất khi gửi lại request (response mới).
 - Chưa thử bằng tay trên app thật.
 
-## Output verify
+## Output verify (018b, lần chạy cuối)
 
 ```text
 ==> bench
 binary rt     : 2.47 MB (ngân sách 3 MB)
-RAM đỉnh rt   : 7 MB (ngân sách 12 MB, 26 mẫu)
+RAM đỉnh rt   : 7.05 MB (ngân sách 12 MB, 17 mẫu)
 5000 request, trung bình 0.078 ms/request
 Trong ngân sách.
 ==> bench-gui
 
 scenario ws_mb ws_peak_mb priv_mb samples
 -------- ----- ---------- ------- -------
-idle      6.80      81.80  109.20      83
-big       6.80      89.70  110.40      84
-sent     11.00      57.20   51.90      83
-json     33.80      82.00  115.80      81
+idle      6.20      89.20  107.10      84
+big       6.90      76.50  108.30      83
+sent      6.30      79.50  107.40      81
+json     11.80      83.10   52.10      81
 
 
 binary rest-tool: 7.05 MB (ngân sách 8 MB)
@@ -93,11 +98,11 @@ GUI trong ngân sách.
 
 step        ok seconds
 ----        -- -------
-fmt       True    0.50
-clippy    True    2.40
-test      True   33.20
-bench     True   24.60
-bench-gui True  103.90
+fmt       True    0.30
+clippy    True    1.40
+test      True   20.90
+bench     True    1.00
+bench-gui True  101.30
 
 
 VERIFY: PASS
@@ -115,6 +120,7 @@ Response JSON chưa hiển thị số thứ tự dòng; thêm tính năng thu g�
 - Cột số dòng bên trái body response (không lẫn vào chữ khi chép; dòng dài bị cắt chỉ dòng đầu có số).
 - Nút tam giác ở dòng mở `{`/`[` của JSON: thu gọn thành `… }  (N dòng)`, khối lồng nhau thu gọn độc lập.
 - Ctrl+F trúng chỗ nằm trong khối thu gọn thì tự mở khối và cuộn tới.
+- Dòng body sát nhau như trình soạn thảo: 35 px → 16 px mỗi dòng.
 - Ít RAM: số dòng tính khi vẽ; chỉ lưu các khối đang thu gọn; dấu đóng tìm khi bấm.
 
 ## Kiểm tra

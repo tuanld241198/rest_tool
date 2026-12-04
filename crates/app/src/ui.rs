@@ -1581,6 +1581,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
         return;
     }
     ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
+    s.reveal_search_target();
     match &s.response {
         ResponseState::None => {
             ui.add_space(8.0);
@@ -1652,11 +1653,14 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             }
 
             let mut scrolled = false;
+            let mut toggle = None;
             let area = ScrollArea::both()
                 .id_salt("response-scroll")
                 .auto_shrink([false, false]);
             match tab {
-                ResponseTab::Body => scrolled = response_body(ui, area, v, &s.search),
+                ResponseTab::Body => {
+                    (scrolled, toggle) = response_body(ui, area, v, &s.search, &p);
+                }
                 ResponseTab::Headers => {
                     area.show(ui, |ui| {
                         egui::Grid::new("resp-headers")
@@ -1676,6 +1680,9 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             if scrolled {
                 s.search.scroll_pending = false;
             }
+            if let Some(row) = toggle {
+                s.toggle_fold(row);
+            }
             if let Some(text) = copy {
                 ui.ctx().copy_text(text);
                 s.info("Đã chép body");
@@ -1686,8 +1693,15 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
 
 /// Body response: chỉ dựng chữ cho các dòng đang thấy (`show_rows`), mỗi dòng một label chọn được
 /// chữ. Dựng cả body trong một ô text tốn ~200 byte mỗi ký tự (body 512 KB → hơn 100 MB heap).
-/// Trả về true nếu đã cuộn tới chỗ khớp tìm kiếm đang chọn.
-fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Search) -> bool {
+/// Bên trái mỗi dòng: số dòng (không chọn được nên không lẫn vào chữ khi chép) và nút thu gọn
+/// khối JSON. Trả về (đã cuộn tới chỗ khớp tìm kiếm đang chọn, dòng vừa bấm thu gọn/mở).
+fn response_body(
+    ui: &mut Ui,
+    area: ScrollArea,
+    v: &ResponseView,
+    search: &Search,
+    p: &Palette,
+) -> (bool, Option<usize>) {
     let active = search.open && !search.matches.is_empty();
     let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
     // Chỗ khớp cần cuộn tới: dòng của nó, cuộn dọc sẵn cho dòng đó vào giữa khung.
@@ -1700,14 +1714,21 @@ fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Searc
     let area = match target {
         Some((row, _)) => {
             let half = ui.available_height() / 2.0;
-            area.vertical_scroll_offset((row as f32 * step - half).max(0.0))
+            let k = v.visible_index(row);
+            area.vertical_scroll_offset((k as f32 * step - half).max(0.0))
         }
         None => area,
     };
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let digits = v.line_count().max(1).ilog10() as usize + 1;
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let gutter_w = digits as f32 * char_w + 8.0;
     let mut scrolled = false;
+    let mut toggle = None;
     let mut row_marks = Vec::new();
-    area.show_rows(ui, row_h, v.rows.len(), |ui, range| {
-        for i in range {
+    area.show_rows(ui, row_h, v.visible_len(), |ui, range| {
+        for k in range {
+            let i = v.visible_row(k);
             let (s, e) = v.row(i);
             // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
             row_marks.clear();
@@ -1723,23 +1744,90 @@ fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Searc
                 row_marks.push((ms.max(s) - s, me.min(e) - s));
             }
             let line = &v.body[s..e];
-            let job = code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
-            let galley = ui.painter().layout_job(job);
-            let resp = ui.add(egui::Label::new(galley.clone()).extend());
-            if let Some((row, start)) = target
-                && row == i
-            {
-                let ci = v.body[s..start.max(s)].chars().count();
-                let rect = galley
-                    .pos_from_cursor(CCursor::new(ci))
-                    .translate(resp.rect.min.to_vec2())
-                    .expand(24.0);
-                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                scrolled = true;
+            let mut job = code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+            let folded = v.folded_end(i);
+            if let Some(end) = folded {
+                // Khối đã thu gọn: "{ … }  (N dòng)".
+                let close = if line.trim_end().ends_with('[') {
+                    "]"
+                } else {
+                    "}"
+                };
+                let n = end - i - 1;
+                job.append(
+                    &format!(" … {close}  ({n} dòng)"),
+                    0.0,
+                    TextFormat {
+                        font_id: font.clone(),
+                        color: p.weak,
+                        ..Default::default()
+                    },
+                );
             }
+            let galley = ui.painter().layout_job(job);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let (num_rect, _) = ui.allocate_exact_size(vec2(gutter_w, row_h), Sense::hover());
+                if let Some(n) = v.line_no(i) {
+                    ui.painter().text(
+                        num_rect.right_center() - vec2(4.0, 0.0),
+                        Align2::RIGHT_CENTER,
+                        n.to_string(),
+                        font.clone(),
+                        p.weak,
+                    );
+                }
+                let (fold_rect, fold) =
+                    ui.allocate_exact_size(vec2(row_h * 0.8, row_h), Sense::click());
+                if v.fold_opener(i).is_some() {
+                    fold_arrow(ui, fold_rect, folded.is_some(), fold.hovered(), p);
+                    let tip = if folded.is_some() {
+                        "Mở khối"
+                    } else {
+                        "Thu gọn khối"
+                    };
+                    if fold.on_hover_text(tip).clicked() {
+                        toggle = Some(i);
+                    }
+                }
+                let resp = ui.add(egui::Label::new(galley.clone()).extend());
+                if let Some((row, start)) = target
+                    && row == i
+                {
+                    let ci = v.body[s..start.max(s)].chars().count();
+                    let rect = galley
+                        .pos_from_cursor(CCursor::new(ci))
+                        .translate(resp.rect.min.to_vec2())
+                        .expand(24.0);
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    scrolled = true;
+                }
+            });
         }
     });
-    scrolled
+    (scrolled, toggle)
+}
+
+/// Tam giác thu gọn: ▸ khi đã thu gọn, ▾ khi đang mở (vẽ tay, không cần font có ký tự này).
+fn fold_arrow(ui: &Ui, rect: egui::Rect, folded: bool, hovered: bool, p: &Palette) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.28;
+    let pts = if folded {
+        vec![
+            c + vec2(-r * 0.6, -r),
+            c + vec2(r * 0.9, 0.0),
+            c + vec2(-r * 0.6, r),
+        ]
+    } else {
+        vec![
+            c + vec2(-r, -r * 0.6),
+            c + vec2(r, -r * 0.6),
+            c + vec2(0.0, r * 0.9),
+        ]
+    };
+    let color = if hovered { p.text } else { p.weak };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
 /// Khung Response của Socket.IO (như Postman): trạng thái, ô tìm, lọc Tất cả/Đã gửi/Đã nhận, xoá;
@@ -2694,6 +2782,45 @@ mod tests {
             !s.search.scroll_pending,
             "dòng chứa chỗ khớp phải được dựng và cuộn tới"
         );
+    }
+
+    #[test]
+    fn folded_json_renders_and_search_inside_fold_reveals_it() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "application/json")],
+                body: r#"{"a":{"ẩn":"giá trị cần tìm"},"b":2}"#.into(),
+                size_bytes: 10,
+                elapsed_ms: 1,
+            }),
+        );
+        frame(&ctx, &mut s, vec![]);
+        s.toggle_fold(1);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("chưa có response")
+        };
+        assert_eq!(v.folded_end(1), Some(3));
+        frame(&ctx, &mut s, vec![]);
+
+        s.search.open = true;
+        s.search.query = "cần tìm".into();
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("chưa có response")
+        };
+        assert!(
+            v.folds.is_empty(),
+            "chỗ khớp trong khối thu gọn phải mở khối ra"
+        );
+        assert!(!s.search.scroll_pending, "đã cuộn tới chỗ khớp");
     }
 
     #[test]

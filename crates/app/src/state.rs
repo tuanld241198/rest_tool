@@ -304,14 +304,25 @@ pub struct ResponseView {
     /// Byte đầu của từng dòng hiển thị (xem `display_rows`). Giao diện chỉ dựng chữ cho các dòng
     /// đang thấy trên màn hình thay vì cả body (dựng cả body 512 KB tốn hơn 100 MB).
     pub rows: Vec<u32>,
+    /// Chỉ số các dòng hiển thị là phần cắt tiếp của một dòng dài (không có số dòng riêng).
+    /// Thường rỗng; dùng để tính số dòng thật mà không lưu số cho từng dòng.
+    pub cont: Vec<u32>,
+    /// Body đã được định dạng đẹp (`{`/`[` mở khối luôn ở cuối dòng): cho phép thu gọn.
+    pub pretty: bool,
+    /// Khối JSON đang thu gọn: (dòng mở, dòng đóng), sắp theo dòng mở.
+    pub folds: Vec<(u32, u32)>,
+    /// Các dòng còn hiện khi có khối thu gọn (rỗng = hiện tất cả, không tốn gì).
+    pub visible: Vec<u32>,
 }
 
 /// Dòng dài hơn mức này được cắt thành nhiều dòng hiển thị (JSON/HTML viết liền một dòng).
 pub const MAX_ROW_BYTES: usize = 1024;
 
-/// Byte đầu của từng dòng hiển thị: tách theo `\n`, dòng dài cắt mỗi `MAX_ROW_BYTES` (đúng ranh giới ký tự).
-pub fn display_rows(body: &str) -> Vec<u32> {
+/// Byte đầu của từng dòng hiển thị: tách theo `\n`, dòng dài cắt mỗi `MAX_ROW_BYTES` (đúng ranh giới
+/// ký tự). Trả về (byte đầu từng dòng hiển thị, chỉ số các dòng là phần cắt tiếp).
+pub fn display_rows(body: &str) -> (Vec<u32>, Vec<u32>) {
     let mut rows = vec![0u32];
+    let mut cont = Vec::new();
     let mut start = 0;
     for line in body.split_inclusive('\n') {
         let end = start + line.len();
@@ -321,6 +332,7 @@ pub fn display_rows(body: &str) -> Vec<u32> {
             while !body.is_char_boundary(cut) {
                 cut -= 1;
             }
+            cont.push(rows.len() as u32);
             rows.push(cut as u32);
             s = cut;
         }
@@ -330,7 +342,162 @@ pub fn display_rows(body: &str) -> Vec<u32> {
         start = end;
     }
     rows.shrink_to_fit();
-    rows
+    cont.shrink_to_fit();
+    (rows, cont)
+}
+
+/// Vị trí dấu đóng khớp với `{`/`[` ở byte `open` (bỏ qua ngoặc trong chuỗi). None nếu body bị cắt.
+fn matching_close(body: &str, open: usize) -> Option<usize> {
+    let b = body.as_bytes();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, &c) in b.iter().enumerate().skip(open) {
+        if in_str {
+            match c {
+                _ if esc => esc = false,
+                b'\\' => esc = true,
+                b'"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_str = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+impl ResponseView {
+    /// Dòng hiển thị `i` là phần cắt tiếp của dòng dài.
+    pub fn is_cont(&self, i: usize) -> bool {
+        self.cont.binary_search(&(i as u32)).is_ok()
+    }
+
+    /// Số dòng thật (đếm từ 1) của dòng hiển thị `i`; None với phần cắt tiếp.
+    pub fn line_no(&self, i: usize) -> Option<usize> {
+        if self.is_cont(i) {
+            return None;
+        }
+        Some(i + 1 - self.cont.partition_point(|&c| (c as usize) < i))
+    }
+
+    /// Tổng số dòng thật (để tính bề rộng cột số dòng).
+    pub fn line_count(&self) -> usize {
+        self.rows.len() - self.cont.len()
+    }
+
+    /// Dòng `i` mở một khối thu gọn được: trả về dòng đóng của khối.
+    /// Chỉ tìm dấu đóng khi cần (bấm thu gọn), không lưu sẵn.
+    pub fn fold_end(&self, i: usize) -> Option<usize> {
+        let open = self.fold_opener(i)?;
+        let end = match matching_close(&self.body, open) {
+            Some(close) => self.row_of(close),
+            // Body bị cắt giữa chừng: thu gọn tới hết.
+            None => self.rows.len() - 1,
+        };
+        (end > i).then_some(end)
+    }
+
+    /// Byte của `{`/`[` ở cuối dòng `i` nếu dòng đó mở khối (chỉ với JSON đã định dạng đẹp).
+    pub fn fold_opener(&self, i: usize) -> Option<usize> {
+        if !self.pretty || self.is_cont(i) || self.is_cont(i + 1) {
+            return None;
+        }
+        let (s, e) = self.row(i);
+        let t = self.body[s..e].trim_end();
+        matches!(t.as_bytes().last(), Some(b'{' | b'[')).then(|| s + t.len() - 1)
+    }
+
+    /// Dòng đóng nếu dòng `i` đang được thu gọn.
+    pub fn folded_end(&self, i: usize) -> Option<usize> {
+        let k = self.folds.binary_search_by_key(&(i as u32), |f| f.0).ok()?;
+        Some(self.folds[k].1 as usize)
+    }
+
+    /// Bấm nút thu gọn ở dòng `i`: đang thu gọn thì mở, đang mở thì thu gọn (nếu được).
+    pub fn toggle_fold(&mut self, i: usize) {
+        match self.folds.binary_search_by_key(&(i as u32), |f| f.0) {
+            Ok(k) => {
+                self.folds.remove(k);
+            }
+            Err(k) => match self.fold_end(i) {
+                Some(end) => self.folds.insert(k, (i as u32, end as u32)),
+                None => return,
+            },
+        }
+        self.rebuild_visible();
+    }
+
+    /// Mở mọi khối đang che dòng `row` (tìm kiếm nhảy tới chỗ khớp nằm trong khối thu gọn).
+    pub fn reveal(&mut self, row: usize) {
+        let before = self.folds.len();
+        let r = row as u32;
+        self.folds.retain(|&(s, e)| !(s < r && r <= e));
+        if self.folds.len() != before {
+            self.rebuild_visible();
+        }
+    }
+
+    fn rebuild_visible(&mut self) {
+        self.visible = Vec::new();
+        if self.folds.is_empty() {
+            return;
+        }
+        let mut hide_until: Option<u32> = None;
+        let mut k = 0;
+        for i in 0..self.rows.len() as u32 {
+            while k < self.folds.len() && self.folds[k].0 < i {
+                k += 1;
+            }
+            if hide_until.is_some_and(|h| i <= h) {
+                continue;
+            }
+            self.visible.push(i);
+            if let Some(&(s, e)) = self.folds.get(k)
+                && s == i
+            {
+                hide_until = Some(e);
+            }
+        }
+        self.visible.shrink_to_fit();
+    }
+
+    /// Số dòng đang hiện.
+    pub fn visible_len(&self) -> usize {
+        if self.folds.is_empty() {
+            self.rows.len()
+        } else {
+            self.visible.len()
+        }
+    }
+
+    /// Dòng hiển thị thứ `k` trong số các dòng đang hiện.
+    pub fn visible_row(&self, k: usize) -> usize {
+        if self.folds.is_empty() {
+            k
+        } else {
+            self.visible[k] as usize
+        }
+    }
+
+    /// Vị trí của dòng `row` trong số các dòng đang hiện (để cuộn tới).
+    pub fn visible_index(&self, row: usize) -> usize {
+        if self.folds.is_empty() {
+            row
+        } else {
+            self.visible.partition_point(|&r| (r as usize) < row)
+        }
+    }
 }
 
 impl ResponseView {
@@ -369,11 +536,13 @@ impl ResponseView {
 
         let mut body = data.body;
         let mut is_json = false;
+        let mut pretty = false;
         if looks_json && body.len() <= MAX_PRETTY_JSON {
             // json::pretty giữ nguyên thứ tự key và giá trị số (serde_json::Value thì không).
-            if let Some(pretty) = crate::json::pretty(&body) {
-                body = pretty;
+            if let Some(p) = crate::json::pretty(&body) {
+                body = p;
                 is_json = true;
+                pretty = true;
             }
         } else if looks_json {
             // Quá lớn để định dạng: vẫn tô màu theo token (tokenizer chịu được JSON bị cắt).
@@ -389,15 +558,20 @@ impl ResponseView {
             body.truncate(cut);
             body.shrink_to_fit();
         }
+        let (rows, cont) = display_rows(&body);
         Self {
             status: data.status,
             elapsed_ms: data.elapsed_ms,
             size_bytes: data.size_bytes,
             headers: data.headers,
-            rows: display_rows(&body),
+            rows,
+            cont,
             body,
             truncated,
             is_json,
+            pretty,
+            folds: Vec::new(),
+            visible: Vec::new(),
         }
     }
 }
@@ -1010,6 +1184,27 @@ impl AppState {
         self.editor = Editor::default();
         self.response = ResponseState::None;
         self.curl_warnings.clear();
+    }
+
+    /// Bấm nút thu gọn/mở ở dòng `row` của body response.
+    pub fn toggle_fold(&mut self, row: usize) {
+        if let ResponseState::Done(v) = &mut self.response {
+            v.toggle_fold(row);
+        }
+    }
+
+    /// Chỗ khớp tìm kiếm cần cuộn tới nằm trong khối đang thu gọn: mở khối đó ra.
+    pub fn reveal_search_target(&mut self) {
+        if !(self.search.open && self.search.scroll_pending) {
+            return;
+        }
+        if let (ResponseState::Done(v), Some(&(start, _))) = (
+            &mut self.response,
+            self.search.matches.get(self.search.current),
+        ) {
+            let row = v.row_of(start);
+            v.reveal(row);
+        }
     }
 
     /// Ghi nội dung editor vào request đang chọn (gọi sau mỗi lần sửa).
@@ -1855,6 +2050,7 @@ mod tests {
     fn display_rows_split_lines_and_chunk_long_ones() {
         let v = ResponseView::from_data(data("a\r\nbc\n\nd", "text/plain"));
         assert_eq!(v.rows, vec![0, 3, 6, 7]);
+        assert!(v.cont.is_empty());
         let rows: Vec<_> = (0..v.rows.len())
             .map(|i| {
                 let (s, e) = v.row(i);
@@ -1882,6 +2078,79 @@ mod tests {
             ResponseView::from_data(data("", "text/plain")).rows,
             vec![0]
         );
+    }
+
+    #[test]
+    fn line_numbers_skip_continuation_rows() {
+        let long = "x".repeat(MAX_ROW_BYTES * 2 + 10);
+        let v = ResponseView::from_data(data(&format!("a\n{long}\nb"), "text/plain"));
+        // Dòng 1 "a", dòng 2 dài (3 dòng hiển thị), dòng 3 "b".
+        let nums: Vec<_> = (0..v.rows.len()).map(|i| v.line_no(i)).collect();
+        assert_eq!(nums, [Some(1), Some(2), None, None, Some(3)]);
+        assert_eq!(v.line_count(), 3);
+    }
+
+    #[test]
+    fn json_blocks_fold_and_unfold() {
+        let body = r#"{"a":{"x":1,"y":[1,2]},"s":"{[ không phải khối","b":[]}"#;
+        let mut v = ResponseView::from_data(data(body, "application/json"));
+        let lines: Vec<_> = (0..v.rows.len())
+            .map(|i| {
+                let (s, e) = v.row(i);
+                v.body[s..e].to_string()
+            })
+            .collect();
+        // 0 {  1 "a": {  2 "x": 1,  3 "y": [  4 1,  5 2  6 ]  7 },  8 "s": ...,  9 "b": []  10 }
+        assert_eq!(lines.len(), 11, "{lines:#?}");
+        assert!(v.fold_opener(0).is_some() && v.fold_opener(1).is_some());
+        assert!(v.fold_opener(3).is_some());
+        assert!(
+            v.fold_opener(8).is_none(),
+            "ngoặc trong chuỗi không mở khối"
+        );
+        assert!(v.fold_opener(9).is_none(), "[] rỗng không thu gọn");
+        assert_eq!(v.fold_end(1), Some(7));
+        assert_eq!(v.fold_end(3), Some(6));
+        assert_eq!(v.fold_end(0), Some(10));
+
+        // Thu gọn khối trong rồi khối ngoài: các dòng bên trong ẩn, số dòng vẫn là số thật.
+        v.toggle_fold(3);
+        assert_eq!(v.visible_len(), 8);
+        v.toggle_fold(1);
+        assert_eq!(v.folded_end(1), Some(7));
+        let shown: Vec<_> = (0..v.visible_len()).map(|k| v.visible_row(k)).collect();
+        assert_eq!(shown, [0, 1, 8, 9, 10]);
+        assert_eq!(v.line_no(8), Some(9));
+        assert_eq!(v.visible_index(9), 3);
+
+        // Tìm kiếm trúng dòng 4 (trong cả hai khối): mở cả hai ra.
+        v.reveal(4);
+        assert!(v.folds.is_empty());
+        assert_eq!(v.visible_len(), 11);
+        assert!(
+            v.visible.capacity() == 0,
+            "không còn khối thu gọn thì không giữ danh sách"
+        );
+
+        // Bấm lại để mở; dòng không phải khối thì bỏ qua.
+        v.toggle_fold(1);
+        v.toggle_fold(1);
+        v.toggle_fold(2);
+        assert!(v.folds.is_empty());
+    }
+
+    #[test]
+    fn plain_text_and_truncated_json_folding() {
+        // Văn bản thường có "{" cuối dòng: không thu gọn (không phải JSON đẹp).
+        let v = ResponseView::from_data(data("function f() {\n}", "text/plain"));
+        assert!(v.fold_opener(0).is_none());
+        // Dấu đóng không tìm thấy thì khối kéo tới dòng cuối.
+        let mut v = ResponseView::from_data(data(r#"{"a":[1,2]}"#, "application/json"));
+        v.body.truncate(v.rows[3] as usize);
+        let (rows, cont) = display_rows(&v.body);
+        v.rows = rows;
+        v.cont = cont;
+        assert_eq!(v.fold_end(1), Some(v.rows.len() - 1));
     }
 
     #[test]

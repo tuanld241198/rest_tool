@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261203-toi-uu-ram (task 017; đã merge dev sau PR #25).
+- Tạo PR cho nhánh claude/20261204-json-so-dong-thu-gon (task 018).

@@ -680,6 +680,8 @@ impl Search {
 pub enum ResponseState {
     None,
     Waiting,
+    /// Người dùng huỷ khi đang chờ.
+    Cancelled,
     Done(ResponseView),
     Failed(String),
 }
@@ -1036,6 +1038,8 @@ pub struct AppState {
     pub var_popup: Option<VarPopup>,
     /// Request đang chờ gửi đi; App lấy ra và chuyển cho worker.
     pub outbox: Vec<(u64, RequestSpec)>,
+    /// Job HTTP vừa bị huỷ khi đã chuyển cho worker; App báo worker dừng nó.
+    pub cancel: Option<u64>,
     /// Giao diện tối (mặc định sáng).
     pub dark_mode: bool,
     /// Cài đặt app (proxy). App gửi proxy cho worker khi khác lần gửi trước.
@@ -1070,6 +1074,7 @@ impl AppState {
             dialog: None,
             var_popup: None,
             outbox: Vec::new(),
+            cancel: None,
             dark_mode: false,
             settings: Settings::default(),
             search: Search::default(),
@@ -1163,6 +1168,8 @@ impl AppState {
         }
         if let Some(r) = self.collection.request(id) {
             self.editor = Editor::from_spec(&r.name, &r.spec);
+            // Kết quả của request cũ không được hiện ở request mới: huỷ luôn.
+            self.abort_send();
             self.selected = Some(id);
             self.response = ResponseState::None;
             self.curl_warnings.clear();
@@ -1179,6 +1186,7 @@ impl AppState {
 
     fn clear_selection(&mut self) {
         self.sio_stop();
+        self.abort_send();
         self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
@@ -1406,6 +1414,27 @@ impl AppState {
         self.in_flight = Some(job);
         self.response = ResponseState::Waiting;
         self.outbox.push((job, spec));
+    }
+
+    /// Huỷ request HTTP đang gửi (nút Huỷ, Esc). Không gửi gì thì không làm gì.
+    pub fn cancel_send(&mut self) {
+        if self.abort_send() {
+            self.response = ResponseState::Cancelled;
+        }
+    }
+
+    /// Bỏ job đang chờ: chưa tới worker thì rút khỏi outbox, đã tới thì nhờ App báo worker dừng.
+    /// Kết quả đến muộn bị `receive` bỏ qua vì không còn `in_flight`.
+    fn abort_send(&mut self) -> bool {
+        let Some(job) = self.in_flight.take() else {
+            return false;
+        };
+        let queued = self.outbox.len();
+        self.outbox.retain(|(id, _)| *id != job);
+        if self.outbox.len() == queued {
+            self.cancel = Some(job);
+        }
+        true
     }
 
     /// Nhận kết quả từ worker. Kết quả của job cũ (không còn chờ) bị bỏ qua.
@@ -2036,6 +2065,43 @@ mod tests {
             panic!("{:?}", s.response)
         };
         assert_eq!(v.body, "{\n  \"a\": 1\n}");
+    }
+
+    #[test]
+    fn cancel_stops_waiting_and_ignores_late_result() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+
+        // Chưa tới worker: rút khỏi outbox, không cần báo worker.
+        s.send();
+        s.cancel_send();
+        assert!(s.outbox.is_empty());
+        assert_eq!(s.cancel, None);
+        assert!(!s.is_sending());
+        assert_eq!(s.response, ResponseState::Cancelled);
+
+        // Đã tới worker: báo worker huỷ; kết quả đến muộn bị bỏ qua.
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.cancel_send();
+        assert_eq!(s.cancel, Some(job));
+        s.receive(job, Ok(data("{}", "application/json")));
+        assert_eq!(s.response, ResponseState::Cancelled);
+
+        // Không gửi gì thì Huỷ không làm gì; gửi lại được ngay.
+        s.cancel = None;
+        s.cancel_send();
+        assert_eq!(s.cancel, None);
+        s.send();
+        assert!(s.is_sending());
+
+        // Chuyển sang request khác khi đang gửi: huỷ, không hiện kết quả cũ ở request mới.
+        let (job, _) = s.outbox.remove(0);
+        s.select(ping);
+        assert!(!s.is_sending());
+        assert_eq!(s.cancel, Some(job));
+        s.receive(job, Ok(data("{}", "application/json")));
+        assert_eq!(s.response, ResponseState::None);
     }
 
     #[test]

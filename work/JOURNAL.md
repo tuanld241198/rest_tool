@@ -55,3 +55,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-03 017: merge dev (PR #25: 016b/016c) vào claude/20261203-toi-uu-ram, chỉ xung đột file nhật ký.
 - 2026-12-04 018 XONG: số dòng + thu gọn khối JSON trong body response, verify PASS, push claude/20261204-json-so-dong-thu-gon.
 - 2026-12-04 018b XONG: dòng body sát nhau (interact_size 28 + spacing 7 → 16 px/dòng), verify PASS, push.
+- 2026-12-06 019 XONG: huỷ request HTTP đang gửi (nút Huỷ, Esc, abort trên worker; chọn request khác cũng huỷ), heap không đổi, verify PASS, push claude/20261206-huy-request.

@@ -74,6 +74,12 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &egui::Context) {
+        // Huỷ chỉ có nghĩa khi worker đã chạy (job đã được chuyển đi).
+        if let Some(job) = self.state.cancel.take()
+            && let Some(w) = &self.worker
+        {
+            w.cancel(job);
+        }
         if self.state.outbox.is_empty() && self.state.sio_outbox.is_empty() {
             return;
         }
@@ -211,11 +217,12 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
 }
 
 fn shortcuts(ui: &Ui, s: &mut AppState) {
-    let (save, send, find) = ui.input(|i| {
+    let (save, send, find, esc) = ui.input(|i| {
         (
             i.modifiers.command && i.key_pressed(Key::S),
             i.modifiers.command && i.key_pressed(Key::Enter),
             i.modifiers.command && i.key_pressed(Key::F),
+            i.key_pressed(Key::Escape),
         )
     });
     if save {
@@ -223,6 +230,10 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
     }
     if send {
         s.send();
+    }
+    // Esc: huỷ request đang gửi. Hộp thoại/popup đang mở thì Esc là của chúng (đóng lại).
+    if esc && s.is_sending() && s.dialog.is_none() && s.var_popup.is_none() {
+        s.cancel_send();
     }
     // Ctrl+F: mở tìm kiếm trong response body (chuyển sang tab Body, đặt con trỏ vào ô tìm).
     if find && matches!(s.response, ResponseState::Done(_)) {
@@ -754,7 +765,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                 "Kết nối"
             }
         } else if sending {
-            "Đang gửi…"
+            "Huỷ"
         } else {
             "Gửi"
         };
@@ -815,12 +826,17 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             }
             return;
         }
-        if ui
-            .add_enabled(!sending, send)
-            .on_hover_text("Ctrl+Enter")
-            .clicked()
-        {
-            s.send();
+        let hint = if sending {
+            "Huỷ request đang gửi (Esc)"
+        } else {
+            "Ctrl+Enter"
+        };
+        if ui.add(send).on_hover_text(hint).clicked() {
+            if sending {
+                s.cancel_send();
+            } else {
+                s.send();
+            }
         }
         if ui
             .add(egui::Button::new("Copy as cURL").min_size(vec2(0.0, 32.0)))
@@ -1591,7 +1607,14 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Đang gửi…");
+                if ui.button("Huỷ").on_hover_text("Esc").clicked() {
+                    s.cancel_send();
+                }
             });
+        }
+        ResponseState::Cancelled => {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Đã huỷ request.").color(p.weak));
         }
         ResponseState::Failed(e) => {
             ui.label(RichText::new(format!("Lỗi: {e}")).color(p.error));
@@ -2567,6 +2590,38 @@ mod tests {
         c.add_request(None, "Ping", RequestSpec::get("http://h/p"))
             .unwrap();
         AppState::new(PathBuf::from("x.json"), c)
+    }
+
+    /// Đang gửi: Esc huỷ (trừ khi hộp thoại đang mở), màn "Đã huỷ" vẽ được, gửi lại được.
+    #[test]
+    fn escape_cancels_sending_request_unless_dialog_is_open() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.send();
+        frame(&ctx, &mut s, vec![]); // vẽ màn "Đang gửi…" có nút Huỷ
+        let (job, _) = s.outbox.remove(0);
+
+        s.dialog = Some(Dialog::ImportCurl {
+            text: String::new(),
+        });
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(s.is_sending(), "Esc khi có hộp thoại là của hộp thoại");
+
+        s.dialog = None;
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!s.is_sending());
+        assert_eq!(s.response, ResponseState::Cancelled);
+        assert_eq!(s.cancel, Some(job), "App phải báo worker dừng job");
+        frame(&ctx, &mut s, vec![]);
+
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::Enter, egui::Modifiers::COMMAND)],
+        );
+        assert!(s.is_sending(), "huỷ xong gửi lại được");
     }
 
     #[test]

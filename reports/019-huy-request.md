@@ -69,7 +69,7 @@ Không có. `tokio::task::AbortHandle` có sẵn trong tokio đang dùng.
 ## Rủi ro / việc còn lại
 
 - Huỷ chỉ áp dụng request HTTP trong GUI; Socket.IO dùng nút Ngắt sẵn có; CLI dùng Ctrl+C.
-- Chưa thử bằng tay trên app thật.
+- 2026-12-07: người dùng đã thử bằng tay trên app thật (bản release của nhánh + mock server `/slow`): ổn.
 
 ## Output verify
 
@@ -123,7 +123,7 @@ Thêm tính năng cancel request.
 ## Kiểm tra
 
 - [x] `scripts/verify.ps1` PASS (fmt, clippy, test, bench)
-- [ ] Đã thử trên app thật
+- [x] Đã thử trên app thật
 
 ## RAM / kích thước
 

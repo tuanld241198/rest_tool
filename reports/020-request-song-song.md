@@ -69,7 +69,7 @@ Không có.
 ## Rủi ro / việc còn lại
 
 - Kết quả chỉ được giữ khi về lúc đang xem request khác; kết quả đã xem rồi chuyển đi thì mất như trước.
-- Chưa thử bằng tay trên app thật.
+- 2026-12-07: người dùng đã thử bằng tay trên app thật (bản release của nhánh + mock server `/slow`): ổn.
 
 ## Output verify
 
@@ -123,7 +123,7 @@ VERIFY: PASS
 ## Kiểm tra
 
 - [x] `scripts/verify.ps1` PASS (fmt, clippy, test, bench)
-- [ ] Đã thử trên app thật
+- [x] Đã thử trên app thật
 
 ## RAM / kích thước
 

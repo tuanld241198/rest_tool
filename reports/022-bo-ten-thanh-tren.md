@@ -56,7 +56,7 @@ Không có.
 ## Rủi ro / việc còn lại
 
 - Tên file collection chỉ còn trong tooltip (rê chuột vào tên collection ở cột trái).
-- Chưa thử bằng tay trên app thật (chỉ chụp màn hình).
+- 2026-12-07: người dùng đã thử bằng tay trên app thật (bản release của nhánh): ổn.
 
 ## Output verify
 
@@ -108,7 +108,7 @@ Dải "rest-tool │ tên collection │ tên file" trên thanh trên cùng hơi
 ## Kiểm tra
 
 - [x] `scripts/verify.ps1` PASS (fmt, clippy, test, bench)
-- [ ] Đã thử trên app thật
+- [x] Đã thử trên app thật
 
 ## RAM / kích thước
 

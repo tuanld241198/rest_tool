@@ -58,7 +58,7 @@ Không có.
 ## Rủi ro / việc còn lại
 
 - Đổi giao diện giờ cần hai bước (⚙ → Sáng/Tối) thay vì một nút trên thanh.
-- Chưa thử bằng tay trên app thật (chỉ chụp màn hình).
+- 2026-12-07: người dùng đã thử bằng tay trên app thật (bản release của nhánh): ổn.
 
 ## Output verify
 
@@ -110,7 +110,7 @@ Thanh công cụ trên cùng chỉ giữ Lưu, Mở, biến môi trường; còn
 ## Kiểm tra
 
 - [x] `scripts/verify.ps1` PASS (fmt, clippy, test, bench)
-- [ ] Đã thử trên app thật
+- [x] Đã thử trên app thật
 
 ## RAM / kích thước
 

@@ -284,77 +284,102 @@ fn gear_button(ui: &mut Ui) -> egui::Response {
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
-        ui.label(
+        // Chữ trên thanh không chọn được: kéo chuột qua thanh không bôi xanh tên app.
+        let text = |ui: &mut Ui, t: RichText| ui.add(egui::Label::new(t).selectable(false));
+        text(
+            ui,
             RichText::new("rest-tool")
                 .strong()
                 .size(15.0)
                 .color(p.accent),
         );
-        ui.add_space(10.0);
-        ui.label(RichText::new(&s.collection.name).strong());
+        ui.add_space(2.0);
+        ui.separator();
+        ui.add_space(2.0);
+        text(ui, RichText::new(&s.collection.name).strong());
         let file = s
             .collection_path
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
             .unwrap_or_default();
-        ui.label(RichText::new(file).color(p.weak))
+        text(ui, RichText::new(file).color(p.weak))
             .on_hover_text(s.collection_path.display().to_string());
         if s.dirty {
             ui.label(RichText::new("● chưa lưu").color(p.warn).small());
         }
 
-        // Nút đặt bên phải: tên dài không đẩy được nút ra khỏi cửa sổ.
+        // Nút đặt bên phải (bố cục phải sang trái, nên thứ tự trong code ngược với trên màn hình):
+        //   [môi trường ▾] [Biến…]  │  [Mở…] [Lưu]  │  ⚙
+        // Tên dài không đẩy được nút ra khỏi cửa sổ. Import/Export/cURL/giao diện nằm trong Cài đặt.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if gear_button(ui).on_hover_text("Cài đặt (proxy…)").clicked() {
+            if gear_button(ui)
+                .on_hover_text("Cài đặt: giao diện, import/export, proxy")
+                .clicked()
+            {
                 s.dialog = Some(Dialog::Settings(s.settings.clone()));
             }
-            let theme_label = if s.dark_mode {
-                "Giao diện sáng"
+            ui.add_space(2.0);
+            ui.separator();
+            // Lưu nổi bật (màu nhấn) khi có thay đổi chưa lưu, bình thường thì như nút thường.
+            let save = if s.dirty {
+                egui::Button::new(RichText::new("Lưu").strong().color(p.accent_text)).fill(p.accent)
             } else {
-                "Giao diện tối"
+                egui::Button::new("Lưu")
             };
-            if ui.button(theme_label).clicked() {
-                s.dark_mode = !s.dark_mode;
-                theme::apply(ui.ctx(), s.dark_mode);
-                config::save_dark_mode(s.dark_mode);
-            }
             if ui
-                .button("Export…")
-                .on_hover_text("Xuất collection ra JSON / XML / Postman")
+                .add(save.min_size(vec2(64.0, 0.0)))
+                .on_hover_text("Ctrl+S")
                 .clicked()
             {
-                s.dialog = Some(Dialog::ExportCollection {
-                    path: s.export_path(Format::Xml),
-                    format: Format::Xml,
-                });
+                s.save();
             }
             if ui
-                .button("Import…")
-                .on_hover_text("Nhập file JSON / XML / Postman thành thư mục mới")
+                .add(egui::Button::new("Mở…").min_size(vec2(64.0, 0.0)))
+                .on_hover_text("Mở file collection khác")
                 .clicked()
             {
-                s.dialog = Some(Dialog::ImportCollection {
-                    path: String::new(),
-                    format: None,
-                });
-            }
-            if ui.button("Import cURL").clicked() {
-                s.dialog = Some(Dialog::ImportCurl {
-                    text: String::new(),
-                });
-            }
-            if ui.button("Mở…").clicked() {
                 s.dialog = Some(Dialog::OpenCollection {
                     path: s.collection_path.display().to_string(),
                 });
             }
-            if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
-                s.save();
-            }
-            ui.add_space(8.0);
+            ui.separator();
             environment_picker(ui, s);
         });
     });
+}
+
+/// Việc người dùng chọn trong hộp thoại Cài đặt mà cần tới `AppState`/`Context`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsAction {
+    /// Đổi giao diện (true = tối), áp dụng ngay.
+    Theme(bool),
+    Import,
+    Export,
+    ImportCurl,
+}
+
+/// Thực hiện việc chọn trong Cài đặt. Trả về hộp thoại thay cho Cài đặt (Import/Export/cURL),
+/// hoặc None nếu Cài đặt vẫn mở.
+fn settings_action(ctx: &egui::Context, s: &mut AppState, a: SettingsAction) -> Option<Dialog> {
+    match a {
+        SettingsAction::Theme(dark) => {
+            s.dark_mode = dark;
+            theme::apply(ctx, dark);
+            config::save_dark_mode(dark);
+            None
+        }
+        SettingsAction::Import => Some(Dialog::ImportCollection {
+            path: String::new(),
+            format: None,
+        }),
+        SettingsAction::Export => Some(Dialog::ExportCollection {
+            path: s.export_path(Format::Xml),
+            format: Format::Xml,
+        }),
+        SettingsAction::ImportCurl => Some(Dialog::ImportCurl {
+            text: String::new(),
+        }),
+    }
 }
 
 /// Chọn môi trường đang dùng + nút mở hộp thoại sửa biến (bố cục phải sang trái).
@@ -2353,7 +2378,9 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     let mut keep = true;
     let mut ok = false;
     let can_pick = s.picking.is_none();
+    let dark = s.dark_mode;
     let mut pick = None;
+    let mut action = None;
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -2452,7 +2479,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.label(format!("Xoá \"{label}\"? Xoá thư mục sẽ xoá cả bên trong."));
                 }
                 Dialog::Environments(d) => environments_dialog(ui, d),
-                Dialog::Settings(d) => settings_dialog(ui, d),
+                Dialog::Settings(d) => action = settings_dialog(ui, d, dark),
             }
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -2467,6 +2494,13 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     if !keep {
         return;
     }
+    if let Some(a) = action
+        && let Some(next) = settings_action(ctx, s, a)
+    {
+        // Import/Export/cURL thay chỗ Cài đặt (mỗi lúc một hộp thoại); sửa proxy chưa OK thì bỏ.
+        s.dialog = Some(next);
+        return;
+    }
     if let Some(target) = pick {
         s.request_pick(target);
     }
@@ -2474,10 +2508,59 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
 }
 
-/// Nội dung hộp thoại Cài đặt. Hiện chỉ có mục Proxy.
-fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
+/// Nội dung hộp thoại Cài đặt: Giao diện, Dữ liệu (import/export), Proxy.
+/// Giao diện và Dữ liệu có hiệu lực ngay (trả về việc cần làm); Proxy áp dụng khi bấm OK.
+fn settings_dialog(
+    ui: &mut Ui,
+    d: &mut crate::state::Settings,
+    dark: bool,
+) -> Option<SettingsAction> {
     let p = Palette::of(ui);
-    ui.label(RichText::new("Proxy").strong());
+    let mut action = None;
+    let section = |ui: &mut Ui, title: &str| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(title).strong());
+    };
+
+    section(ui, "Giao diện");
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!dark, "Sáng").clicked() && dark {
+            action = Some(SettingsAction::Theme(false));
+        }
+        if ui.selectable_label(dark, "Tối").clicked() && !dark {
+            action = Some(SettingsAction::Theme(true));
+        }
+    });
+    ui.separator();
+
+    section(ui, "Dữ liệu");
+    ui.horizontal(|ui| {
+        if ui
+            .button("Import collection…")
+            .on_hover_text("Nhập file JSON / XML / Postman / Yaak thành thư mục mới")
+            .clicked()
+        {
+            action = Some(SettingsAction::Import);
+        }
+        if ui
+            .button("Export collection…")
+            .on_hover_text("Xuất collection ra JSON / XML / Postman")
+            .clicked()
+        {
+            action = Some(SettingsAction::Export);
+        }
+        if ui
+            .button("Import cURL…")
+            .on_hover_text("Dán lệnh curl để điền vào request đang mở")
+            .clicked()
+        {
+            action = Some(SettingsAction::ImportCurl);
+        }
+    });
+    ui.label(RichText::new("Mẹo: dán lệnh curl thẳng vào ô URL cũng được.").color(p.weak));
+    ui.separator();
+
+    section(ui, "Proxy");
     let proxy = &mut d.proxy;
     ui.horizontal(|ui| {
         ui.radio_value(&mut proxy.mode, ProxyMode::Off, "Tắt");
@@ -2527,6 +2610,7 @@ fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
         }
     }
     ui.add_space(6.0);
+    action
 }
 
 fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
@@ -3319,6 +3403,63 @@ mod tests {
             frame(&ctx, &mut s, vec![]);
             assert_eq!(s.dialog, Some(Dialog::Settings(d)));
         }
+    }
+
+    /// Import/Export/cURL nằm trong Cài đặt: chọn thì Cài đặt nhường chỗ cho hộp thoại tương ứng.
+    /// (Không thử đổi giao diện ở đây vì nó ghi file cấu hình thật của người dùng.)
+    #[test]
+    fn settings_dialog_opens_import_export_and_curl() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for dark in [false, true] {
+            s.dark_mode = dark;
+            s.dialog = Some(Dialog::Settings(s.settings.clone()));
+            frame(&ctx, &mut s, vec![]);
+            assert!(
+                matches!(s.dialog, Some(Dialog::Settings(_))),
+                "vẽ được, còn mở"
+            );
+        }
+        assert_eq!(
+            settings_action(&ctx, &mut s, SettingsAction::Import),
+            Some(Dialog::ImportCollection {
+                path: String::new(),
+                format: None
+            })
+        );
+        assert!(matches!(
+            settings_action(&ctx, &mut s, SettingsAction::Export),
+            Some(Dialog::ExportCollection {
+                format: Format::Xml,
+                ..
+            })
+        ));
+        assert_eq!(
+            settings_action(&ctx, &mut s, SettingsAction::ImportCurl),
+            Some(Dialog::ImportCurl {
+                text: String::new()
+            })
+        );
+    }
+
+    /// Thanh trên cùng gọn: ở cửa sổ hẹp (900 px) các nút vẫn nằm trọn trong cửa sổ và không đè lên
+    /// tên collection.
+    #[test]
+    fn top_bar_fits_narrow_window() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.dirty = true;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| draw(ui, &mut s))
+            .drop_without_applying_deltas();
+        let gear = ctx
+            .read_response(Id::unique(SETTINGS_BUTTON_ID))
+            .expect("không thấy nút cài đặt")
+            .rect;
+        assert!(gear.max.x <= 900.0 && gear.min.y < 40.0, "{gear:?}");
     }
 
     #[test]

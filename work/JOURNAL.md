@@ -59,3 +59,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-07 019: người dùng thử tay trên app thật, ổn; ghi vào report.
 - 2026-12-07 020 XONG: request chạy song song khi chuyển request, giữ kết quả chờ xem (người dùng chọn, chấp nhận RAM), dấu trong cây, verify PASS, push claude/20261207-request-song-song.
 - 2026-12-07 020: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-07 021 XONG: thanh trên cùng chỉ còn môi trường/Biến, Mở, Lưu, ⚙; Giao diện + Import/Export/cURL vào Cài đặt; verify PASS, push claude/20261207-thanh-cong-cu.

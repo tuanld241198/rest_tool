@@ -3,8 +3,8 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-06
-- Gốc: dev @ 65100f8
+- Cập nhật: 2026-12-07
+- Gốc: dev @ e8c9898
 
 ## Mục tiêu
 
@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Nhánh claude/20261206-huy-request đã push; người dùng tự tạo PR vào dev.
+Nhánh claude/20261207-request-song-song đã push; người dùng tự tạo PR vào dev.

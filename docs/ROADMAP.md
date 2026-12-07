@@ -21,6 +21,7 @@
 | 017 | [Tối ưu RAM: hiển thị response lớn (114 → 7 MB heap)](tasks/017-toi-uu-ram-response.md) | Xong trên nhánh — [report](../reports/017-toi-uu-ram-response.md) |
 | 018 | [Số dòng và thu gọn khối JSON trong body response](tasks/018-json-so-dong-thu-gon.md) | Xong trên nhánh — [report](../reports/018-json-so-dong-thu-gon.md) |
 | 019 | [Huỷ request HTTP đang gửi](tasks/019-huy-request.md) | Xong trên nhánh — [report](../reports/019-huy-request.md) |
+| 020 | [Request chạy song song khi chuyển request](tasks/020-request-song-song.md) | Xong trên nhánh — [report](../reports/020-request-song-song.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

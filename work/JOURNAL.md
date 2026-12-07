@@ -57,3 +57,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-04 018b XONG: dòng body sát nhau (interact_size 28 + spacing 7 → 16 px/dòng), verify PASS, push.
 - 2026-12-06 019 XONG: huỷ request HTTP đang gửi (nút Huỷ, Esc, abort trên worker; chọn request khác cũng huỷ), heap không đổi, verify PASS, push claude/20261206-huy-request.
 - 2026-12-07 019: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-07 020 XONG: request chạy song song khi chuyển request, giữ kết quả chờ xem (người dùng chọn, chấp nhận RAM), dấu trong cây, verify PASS, push claude/20261207-request-song-song.
+- 2026-12-07 020: người dùng thử tay trên app thật, ổn; ghi vào report.

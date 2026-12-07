@@ -82,17 +82,17 @@ impl Worker {
                     let mut client: Option<Result<HttpClient, String>> = None;
                     // Kết nối Socket.IO hiện tại: id và nơi gửi lệnh.
                     let mut sio: Option<(u64, UnboundedSender<SioCommand>)> = None;
-                    // Request HTTP gửi gần nhất (GUI chỉ gửi một request một lúc), để huỷ được.
-                    let mut http: Option<(u64, AbortHandle)> = None;
+                    // Request HTTP đang chạy (mỗi request của GUI tối đa một), để huỷ được.
+                    let mut http: Vec<(u64, AbortHandle)> = Vec::new();
                     while let Some(msg) = job_rx.recv().await {
                         let (id, spec, is_sio) = match msg {
                             Msg::Cancel(id) => {
-                                if let Some((cur, h)) = &http
-                                    && *cur == id
-                                {
-                                    h.abort();
-                                    http = None;
-                                }
+                                http.retain(|(cur, h)| {
+                                    if *cur == id {
+                                        h.abort();
+                                    }
+                                    *cur != id && !h.is_finished()
+                                });
                                 continue;
                             }
                             Msg::Proxy(p) => {
@@ -142,7 +142,9 @@ impl Worker {
                                 let _ = out.send(Output::Http(id, result));
                                 wake();
                             });
-                            http = Some((id, task.abort_handle()));
+                            // Bỏ handle của request đã xong để danh sách không lớn dần.
+                            http.retain(|(_, h)| !h.is_finished());
+                            http.push((id, task.abort_handle()));
                         }
                     }
                 });
@@ -236,6 +238,7 @@ mod tests {
         let w = Worker::spawn(ProxySettings::off(), || {});
 
         w.submit(1, RequestSpec::get(web.url("/slow/1500")));
+        w.submit(3, RequestSpec::get(web.url("/slow/400"))); // chạy song song với 1
         thread::sleep(Duration::from_millis(100)); // để request kịp chạy
         w.cancel(1);
         w.cancel(9); // id lạ: bỏ qua
@@ -243,6 +246,10 @@ mod tests {
         let (id, r) = http(&w);
         assert_eq!(id, 2);
         assert_eq!(r.unwrap().body, "hello");
+        // Huỷ 1 không ảnh hưởng request song song 3.
+        let (id, r) = http(&w);
+        assert_eq!(id, 3);
+        assert!(r.is_ok());
 
         // Request 1 đã bị dừng: quá thời gian nó lẽ ra trả về vẫn không có kết quả.
         thread::sleep(Duration::from_millis(2000));

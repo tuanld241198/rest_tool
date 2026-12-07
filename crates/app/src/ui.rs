@@ -284,33 +284,11 @@ fn gear_button(ui: &mut Ui) -> egui::Response {
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
-        // Chữ trên thanh không chọn được: kéo chuột qua thanh không bôi xanh tên app.
-        let text = |ui: &mut Ui, t: RichText| ui.add(egui::Label::new(t).selectable(false));
-        text(
-            ui,
-            RichText::new("rest-tool")
-                .strong()
-                .size(15.0)
-                .color(p.accent),
-        );
-        ui.add_space(2.0);
-        ui.separator();
-        ui.add_space(2.0);
-        text(ui, RichText::new(&s.collection.name).strong());
-        let file = s
-            .collection_path
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        text(ui, RichText::new(file).color(p.weak))
-            .on_hover_text(s.collection_path.display().to_string());
-        if s.dirty {
-            ui.label(RichText::new("● chưa lưu").color(p.warn).small());
-        }
-
-        // Nút đặt bên phải (bố cục phải sang trái, nên thứ tự trong code ngược với trên màn hình):
+        // Không lặp tên app (đã có trên thanh tiêu đề cửa sổ) hay tên collection (đầu cột trái);
+        // "chưa lưu" thể hiện bằng màu nút Lưu. Thanh chỉ còn các nút, xếp bên phải
+        // (bố cục phải sang trái, nên thứ tự trong code ngược với trên màn hình):
         //   [môi trường ▾] [Biến…]  │  [Mở…] [Lưu]  │  ⚙
-        // Tên dài không đẩy được nút ra khỏi cửa sổ. Import/Export/cURL/giao diện nằm trong Cài đặt.
+        // Import/Export/cURL/giao diện nằm trong Cài đặt.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if gear_button(ui)
                 .on_hover_text("Cài đặt: giao diện, import/export, proxy")
@@ -326,9 +304,14 @@ fn top_bar(ui: &mut Ui, s: &mut AppState) {
             } else {
                 egui::Button::new("Lưu")
             };
+            let hint = if s.dirty {
+                "Có thay đổi chưa lưu (Ctrl+S)"
+            } else {
+                "Đã lưu (Ctrl+S)"
+            };
             if ui
                 .add(save.min_size(vec2(64.0, 0.0)))
-                .on_hover_text("Ctrl+S")
+                .on_hover_text(hint)
                 .clicked()
             {
                 s.save();
@@ -543,7 +526,18 @@ enum TreeAction {
 fn sidebar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     let mut actions = Vec::new();
-    ui.label(RichText::new("COLLECTION").small().strong().color(p.weak));
+    // Tên collection (rê chuột: đường dẫn file). Thay cho dải tên trên thanh trên cùng.
+    ui.add(
+        egui::Label::new(
+            RichText::new(s.collection.name.to_uppercase())
+                .small()
+                .strong()
+                .color(p.weak),
+        )
+        .selectable(false)
+        .truncate(),
+    )
+    .on_hover_text(s.collection_path.display().to_string());
     ui.horizontal(|ui| {
         if ui.button("+ Request").clicked() {
             actions.push(TreeAction::NewRequest(None));
@@ -3439,6 +3433,39 @@ mod tests {
             Some(Dialog::ImportCurl {
                 text: String::new()
             })
+        );
+    }
+
+    /// Không lặp thông tin: không vẽ tên app (đã có trên thanh tiêu đề cửa sổ) và tên file; tên
+    /// collection chỉ hiện một lần (đầu cột trái); không có nhãn "chưa lưu" (nút Lưu đổi màu).
+    #[test]
+    fn no_duplicate_app_or_collection_name() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.dirty = true;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, &mut s));
+        fn texts(sh: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+        out.drop_without_applying_deltas();
+        let count = |needle: &str| all.iter().filter(|t| t.contains(needle)).count();
+        assert_eq!(count("rest-tool"), 0, "{all:?}");
+        assert_eq!(count("x.json"), 0, "tên file chỉ trong tooltip");
+        assert_eq!(count("● chưa lưu"), 0);
+        assert_eq!(
+            count("MẪU"),
+            1,
+            "tên collection một lần, đầu cột trái: {all:?}"
         );
     }
 

@@ -3,8 +3,8 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: YYYY-MM-DD HH:MM
-- Gốc: main @ <commit>
+- Cập nhật: 2026-12-07
+- Gốc: dev @ 156781f
 
 ## Mục tiêu
 
@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261203-toi-uu-ram (task 017; đã merge dev sau PR #25).
+Nhánh claude/20261207-bo-ten-thanh-tren đã push; người dùng tự tạo PR vào dev.

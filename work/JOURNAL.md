@@ -53,3 +53,13 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-03 016c XONG: header/param bỏ tích lưu vào collection (RequestSpec.disabled), không mất khi chuyển request; verify PASS, push.
 - 2026-12-03 017 XONG: body response chỉ dựng dòng đang thấy (heap JSON 2 MB 114.66 → 7.01 MB, đỉnh 166 → 9), bench-heap.ps1, verify PASS, push claude/20261203-toi-uu-ram.
 - 2026-12-03 017: merge dev (PR #25: 016b/016c) vào claude/20261203-toi-uu-ram, chỉ xung đột file nhật ký.
+- 2026-12-04 018 XONG: số dòng + thu gọn khối JSON trong body response, verify PASS, push claude/20261204-json-so-dong-thu-gon.
+- 2026-12-04 018b XONG: dòng body sát nhau (interact_size 28 + spacing 7 → 16 px/dòng), verify PASS, push.
+- 2026-12-06 019 XONG: huỷ request HTTP đang gửi (nút Huỷ, Esc, abort trên worker; chọn request khác cũng huỷ), heap không đổi, verify PASS, push claude/20261206-huy-request.
+- 2026-12-07 019: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-07 020 XONG: request chạy song song khi chuyển request, giữ kết quả chờ xem (người dùng chọn, chấp nhận RAM), dấu trong cây, verify PASS, push claude/20261207-request-song-song.
+- 2026-12-07 020: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-07 021 XONG: thanh trên cùng chỉ còn môi trường/Biến, Mở, Lưu, ⚙; Giao diện + Import/Export/cURL vào Cài đặt; verify PASS, push claude/20261207-thanh-cong-cu.
+- 2026-12-07 021: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-07 022 XONG: bỏ dải tên app/collection/file và nhãn chưa lưu trên thanh trên cùng; tên collection lên đầu cột trái; verify PASS, push claude/20261207-bo-ten-thanh-tren.
+- 2026-12-07 022: người dùng thử tay trên app thật, ổn; ghi vào report.

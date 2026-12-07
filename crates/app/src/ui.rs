@@ -18,7 +18,7 @@ use crate::vars::VarHit;
 use crate::config;
 use crate::file_dialog;
 use crate::state::{
-    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
+    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS, Mark,
     PickTarget, ResponseState, ResponseView, Search, SioDir, SioFilter, SioOut,
 };
 use crate::theme::{self, Palette};
@@ -74,6 +74,12 @@ impl App {
     }
 
     fn dispatch(&mut self, ctx: &egui::Context) {
+        // Huỷ chỉ có nghĩa khi worker đã chạy (job đã được chuyển đi).
+        for job in self.state.cancel.drain(..) {
+            if let Some(w) = &self.worker {
+                w.cancel(job);
+            }
+        }
         if self.state.outbox.is_empty() && self.state.sio_outbox.is_empty() {
             return;
         }
@@ -211,11 +217,12 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
 }
 
 fn shortcuts(ui: &Ui, s: &mut AppState) {
-    let (save, send, find) = ui.input(|i| {
+    let (save, send, find, esc) = ui.input(|i| {
         (
             i.modifiers.command && i.key_pressed(Key::S),
             i.modifiers.command && i.key_pressed(Key::Enter),
             i.modifiers.command && i.key_pressed(Key::F),
+            i.key_pressed(Key::Escape),
         )
     });
     if save {
@@ -223,6 +230,10 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
     }
     if send {
         s.send();
+    }
+    // Esc: huỷ request đang gửi. Hộp thoại/popup đang mở thì Esc là của chúng (đóng lại).
+    if esc && s.is_sending() && s.dialog.is_none() && s.var_popup.is_none() {
+        s.cancel_send();
     }
     // Ctrl+F: mở tìm kiếm trong response body (chuyển sang tab Body, đặt con trỏ vào ô tìm).
     if find && matches!(s.response, ResponseState::Done(_)) {
@@ -273,77 +284,85 @@ fn gear_button(ui: &mut Ui) -> egui::Response {
 fn top_bar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("rest-tool")
-                .strong()
-                .size(15.0)
-                .color(p.accent),
-        );
-        ui.add_space(10.0);
-        ui.label(RichText::new(&s.collection.name).strong());
-        let file = s
-            .collection_path
-            .file_name()
-            .map(|f| f.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        ui.label(RichText::new(file).color(p.weak))
-            .on_hover_text(s.collection_path.display().to_string());
-        if s.dirty {
-            ui.label(RichText::new("● chưa lưu").color(p.warn).small());
-        }
-
-        // Nút đặt bên phải: tên dài không đẩy được nút ra khỏi cửa sổ.
+        // Không lặp tên app (đã có trên thanh tiêu đề cửa sổ) hay tên collection (đầu cột trái);
+        // "chưa lưu" thể hiện bằng màu nút Lưu. Thanh chỉ còn các nút, xếp bên phải
+        // (bố cục phải sang trái, nên thứ tự trong code ngược với trên màn hình):
+        //   [môi trường ▾] [Biến…]  │  [Mở…] [Lưu]  │  ⚙
+        // Import/Export/cURL/giao diện nằm trong Cài đặt.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if gear_button(ui).on_hover_text("Cài đặt (proxy…)").clicked() {
+            if gear_button(ui)
+                .on_hover_text("Cài đặt: giao diện, import/export, proxy")
+                .clicked()
+            {
                 s.dialog = Some(Dialog::Settings(s.settings.clone()));
             }
-            let theme_label = if s.dark_mode {
-                "Giao diện sáng"
+            ui.add_space(2.0);
+            ui.separator();
+            // Lưu nổi bật (màu nhấn) khi có thay đổi chưa lưu, bình thường thì như nút thường.
+            let save = if s.dirty {
+                egui::Button::new(RichText::new("Lưu").strong().color(p.accent_text)).fill(p.accent)
             } else {
-                "Giao diện tối"
+                egui::Button::new("Lưu")
             };
-            if ui.button(theme_label).clicked() {
-                s.dark_mode = !s.dark_mode;
-                theme::apply(ui.ctx(), s.dark_mode);
-                config::save_dark_mode(s.dark_mode);
-            }
+            let hint = if s.dirty {
+                "Có thay đổi chưa lưu (Ctrl+S)"
+            } else {
+                "Đã lưu (Ctrl+S)"
+            };
             if ui
-                .button("Export…")
-                .on_hover_text("Xuất collection ra JSON / XML / Postman")
+                .add(save.min_size(vec2(64.0, 0.0)))
+                .on_hover_text(hint)
                 .clicked()
             {
-                s.dialog = Some(Dialog::ExportCollection {
-                    path: s.export_path(Format::Xml),
-                    format: Format::Xml,
-                });
+                s.save();
             }
             if ui
-                .button("Import…")
-                .on_hover_text("Nhập file JSON / XML / Postman thành thư mục mới")
+                .add(egui::Button::new("Mở…").min_size(vec2(64.0, 0.0)))
+                .on_hover_text("Mở file collection khác")
                 .clicked()
             {
-                s.dialog = Some(Dialog::ImportCollection {
-                    path: String::new(),
-                    format: None,
-                });
-            }
-            if ui.button("Import cURL").clicked() {
-                s.dialog = Some(Dialog::ImportCurl {
-                    text: String::new(),
-                });
-            }
-            if ui.button("Mở…").clicked() {
                 s.dialog = Some(Dialog::OpenCollection {
                     path: s.collection_path.display().to_string(),
                 });
             }
-            if ui.button("Lưu").on_hover_text("Ctrl+S").clicked() {
-                s.save();
-            }
-            ui.add_space(8.0);
+            ui.separator();
             environment_picker(ui, s);
         });
     });
+}
+
+/// Việc người dùng chọn trong hộp thoại Cài đặt mà cần tới `AppState`/`Context`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsAction {
+    /// Đổi giao diện (true = tối), áp dụng ngay.
+    Theme(bool),
+    Import,
+    Export,
+    ImportCurl,
+}
+
+/// Thực hiện việc chọn trong Cài đặt. Trả về hộp thoại thay cho Cài đặt (Import/Export/cURL),
+/// hoặc None nếu Cài đặt vẫn mở.
+fn settings_action(ctx: &egui::Context, s: &mut AppState, a: SettingsAction) -> Option<Dialog> {
+    match a {
+        SettingsAction::Theme(dark) => {
+            s.dark_mode = dark;
+            theme::apply(ctx, dark);
+            config::save_dark_mode(dark);
+            None
+        }
+        SettingsAction::Import => Some(Dialog::ImportCollection {
+            path: String::new(),
+            format: None,
+        }),
+        SettingsAction::Export => Some(Dialog::ExportCollection {
+            path: s.export_path(Format::Xml),
+            format: Format::Xml,
+        }),
+        SettingsAction::ImportCurl => Some(Dialog::ImportCurl {
+            text: String::new(),
+        }),
+    }
 }
 
 /// Chọn môi trường đang dùng + nút mở hộp thoại sửa biến (bố cục phải sang trái).
@@ -507,7 +526,18 @@ enum TreeAction {
 fn sidebar(ui: &mut Ui, s: &mut AppState) {
     let p = Palette::of(ui);
     let mut actions = Vec::new();
-    ui.label(RichText::new("COLLECTION").small().strong().color(p.weak));
+    // Tên collection (rê chuột: đường dẫn file). Thay cho dải tên trên thanh trên cùng.
+    ui.add(
+        egui::Label::new(
+            RichText::new(s.collection.name.to_uppercase())
+                .small()
+                .strong()
+                .color(p.weak),
+        )
+        .selectable(false)
+        .truncate(),
+    )
+    .on_hover_text(s.collection_path.display().to_string());
     ui.horizontal(|ui| {
         if ui.button("+ Request").clicked() {
             actions.push(TreeAction::NewRequest(None));
@@ -572,7 +602,7 @@ fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>
             }
             Item::Request(r) => {
                 let selected = s.selected == Some(r.id);
-                let resp = request_row(ui, &r.spec.method, &r.name, selected);
+                let resp = request_row(ui, &r.spec.method, &r.name, selected, s.mark(r.id));
                 if resp.clicked() {
                     actions.push(TreeAction::Select(r.id));
                 }
@@ -629,7 +659,15 @@ fn item_menu(
 }
 
 /// Một hàng request trong cây: badge method + tên, cả hàng bấm được, nền khi rê chuột/được chọn.
-fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::Response {
+/// Bên phải: "…" khi request đang gửi, chấm màu khi đã có kết quả chưa xem (vẽ tĩnh, không
+/// làm app vẽ lại liên tục như spinner).
+fn request_row(
+    ui: &mut Ui,
+    method: &str,
+    name: &str,
+    selected: bool,
+    mark: Mark,
+) -> egui::Response {
     let p = Palette::of(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -663,7 +701,32 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
             FontId::proportional(13.5),
             if selected { p.accent } else { p.text },
         );
+        let right = rect.right_center() - vec2(10.0, 0.0);
+        match mark {
+            Mark::None => {}
+            Mark::Running => {
+                painter.text(
+                    right,
+                    Align2::RIGHT_CENTER,
+                    "…",
+                    FontId::proportional(13.5),
+                    p.weak,
+                );
+            }
+            Mark::Ready => {
+                painter.circle_filled(right - vec2(3.0, 0.0), 3.5, p.accent);
+            }
+        }
     }
+    let tip = match mark {
+        Mark::None => None,
+        Mark::Running => Some("Đang gửi"),
+        Mark::Ready => Some("Đã có kết quả, chưa xem"),
+    };
+    let resp = match tip {
+        Some(t) => resp.on_hover_text(t),
+        None => resp,
+    };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -754,7 +817,7 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
                 "Kết nối"
             }
         } else if sending {
-            "Đang gửi…"
+            "Huỷ"
         } else {
             "Gửi"
         };
@@ -815,12 +878,17 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
             }
             return;
         }
-        if ui
-            .add_enabled(!sending, send)
-            .on_hover_text("Ctrl+Enter")
-            .clicked()
-        {
-            s.send();
+        let hint = if sending {
+            "Huỷ request đang gửi (Esc)"
+        } else {
+            "Ctrl+Enter"
+        };
+        if ui.add(send).on_hover_text(hint).clicked() {
+            if sending {
+                s.cancel_send();
+            } else {
+                s.send();
+            }
         }
         if ui
             .add(egui::Button::new("Copy as cURL").min_size(vec2(0.0, 32.0)))
@@ -1581,6 +1649,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
         return;
     }
     ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
+    s.reveal_search_target();
     match &s.response {
         ResponseState::None => {
             ui.add_space(8.0);
@@ -1590,7 +1659,14 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Đang gửi…");
+                if ui.button("Huỷ").on_hover_text("Esc").clicked() {
+                    s.cancel_send();
+                }
             });
+        }
+        ResponseState::Cancelled => {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Đã huỷ request.").color(p.weak));
         }
         ResponseState::Failed(e) => {
             ui.label(RichText::new(format!("Lỗi: {e}")).color(p.error));
@@ -1652,11 +1728,14 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             }
 
             let mut scrolled = false;
+            let mut toggle = None;
             let area = ScrollArea::both()
                 .id_salt("response-scroll")
                 .auto_shrink([false, false]);
             match tab {
-                ResponseTab::Body => scrolled = response_body(ui, area, v, &s.search),
+                ResponseTab::Body => {
+                    (scrolled, toggle) = response_body(ui, area, v, &s.search, &p);
+                }
                 ResponseTab::Headers => {
                     area.show(ui, |ui| {
                         egui::Grid::new("resp-headers")
@@ -1676,6 +1755,9 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             if scrolled {
                 s.search.scroll_pending = false;
             }
+            if let Some(row) = toggle {
+                s.toggle_fold(row);
+            }
             if let Some(text) = copy {
                 ui.ctx().copy_text(text);
                 s.info("Đã chép body");
@@ -1686,8 +1768,15 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
 
 /// Body response: chỉ dựng chữ cho các dòng đang thấy (`show_rows`), mỗi dòng một label chọn được
 /// chữ. Dựng cả body trong một ô text tốn ~200 byte mỗi ký tự (body 512 KB → hơn 100 MB heap).
-/// Trả về true nếu đã cuộn tới chỗ khớp tìm kiếm đang chọn.
-fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Search) -> bool {
+/// Bên trái mỗi dòng: số dòng (không chọn được nên không lẫn vào chữ khi chép) và nút thu gọn
+/// khối JSON. Trả về (đã cuộn tới chỗ khớp tìm kiếm đang chọn, dòng vừa bấm thu gọn/mở).
+fn response_body(
+    ui: &mut Ui,
+    area: ScrollArea,
+    v: &ResponseView,
+    search: &Search,
+    p: &Palette,
+) -> (bool, Option<usize>) {
     let active = search.open && !search.matches.is_empty();
     let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
     // Chỗ khớp cần cuộn tới: dòng của nó, cuộn dọc sẵn cho dòng đó vào giữa khung.
@@ -1696,50 +1785,141 @@ fn response_body(ui: &mut Ui, area: ScrollArea, v: &ResponseView, search: &Searc
         .flatten()
         .map(|&(start, _)| (v.row_of(start), start));
     let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-    let step = row_h + ui.spacing().item_spacing.y;
+    // Dòng code sát nhau như trình soạn thảo (theme để 7 px giữa các phần tử, quá thưa cho body).
+    // `show_rows` tính bước cuộn theo khoảng cách của `ui` lúc gọi nên đặt trong `scope` bao quanh.
+    let step = row_h + BODY_LINE_GAP;
     let area = match target {
         Some((row, _)) => {
             let half = ui.available_height() / 2.0;
-            area.vertical_scroll_offset((row as f32 * step - half).max(0.0))
+            let k = v.visible_index(row);
+            area.vertical_scroll_offset((k as f32 * step - half).max(0.0))
         }
         None => area,
     };
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let digits = v.line_count().max(1).ilog10() as usize + 1;
+    let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+    let gutter_w = digits as f32 * char_w + 8.0;
     let mut scrolled = false;
+    let mut toggle = None;
     let mut row_marks = Vec::new();
-    area.show_rows(ui, row_h, v.rows.len(), |ui, range| {
-        for i in range {
-            let (s, e) = v.row(i);
-            // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
-            row_marks.clear();
-            let mut current = usize::MAX;
-            let first = marks.partition_point(|m| m.1 <= s);
-            for (k, &(ms, me)) in marks.iter().enumerate().skip(first) {
-                if ms >= e {
-                    break;
+    ui.scope(|ui| {
+        tight_lines(ui, row_h);
+        area.show_rows(ui, row_h, v.visible_len(), |ui, range| {
+            for k in range {
+                let i = v.visible_row(k);
+                let (s, e) = v.row(i);
+                // Chỗ khớp trong dòng, đổi về vị trí tương đối (cắt phần nằm ngoài dòng).
+                row_marks.clear();
+                let mut current = usize::MAX;
+                let first = marks.partition_point(|m| m.1 <= s);
+                for (k, &(ms, me)) in marks.iter().enumerate().skip(first) {
+                    if ms >= e {
+                        break;
+                    }
+                    if k == search.current {
+                        current = row_marks.len();
+                    }
+                    row_marks.push((ms.max(s) - s, me.min(e) - s));
                 }
-                if k == search.current {
-                    current = row_marks.len();
+                let line = &v.body[s..e];
+                let mut job =
+                    code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+                let folded = v.folded_end(i);
+                if let Some(end) = folded {
+                    // Khối đã thu gọn: "{ … }  (N dòng)".
+                    let close = if line.trim_end().ends_with('[') {
+                        "]"
+                    } else {
+                        "}"
+                    };
+                    let n = end - i - 1;
+                    job.append(
+                        &format!(" … {close}  ({n} dòng)"),
+                        0.0,
+                        TextFormat {
+                            font_id: font.clone(),
+                            color: p.weak,
+                            ..Default::default()
+                        },
+                    );
                 }
-                row_marks.push((ms.max(s) - s, me.min(e) - s));
+                let galley = ui.painter().layout_job(job);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let (num_rect, _) =
+                        ui.allocate_exact_size(vec2(gutter_w, row_h), Sense::hover());
+                    if let Some(n) = v.line_no(i) {
+                        ui.painter().text(
+                            num_rect.right_center() - vec2(4.0, 0.0),
+                            Align2::RIGHT_CENTER,
+                            n.to_string(),
+                            font.clone(),
+                            p.weak,
+                        );
+                    }
+                    let (fold_rect, fold) =
+                        ui.allocate_exact_size(vec2(row_h * 0.8, row_h), Sense::click());
+                    if v.fold_opener(i).is_some() {
+                        fold_arrow(ui, fold_rect, folded.is_some(), fold.hovered(), p);
+                        let tip = if folded.is_some() {
+                            "Mở khối"
+                        } else {
+                            "Thu gọn khối"
+                        };
+                        if fold.on_hover_text(tip).clicked() {
+                            toggle = Some(i);
+                        }
+                    }
+                    let resp = ui.add(egui::Label::new(galley.clone()).extend());
+                    if let Some((row, start)) = target
+                        && row == i
+                    {
+                        let ci = v.body[s..start.max(s)].chars().count();
+                        let rect = galley
+                            .pos_from_cursor(CCursor::new(ci))
+                            .translate(resp.rect.min.to_vec2())
+                            .expand(24.0);
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        scrolled = true;
+                    }
+                });
             }
-            let line = &v.body[s..e];
-            let job = code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
-            let galley = ui.painter().layout_job(job);
-            let resp = ui.add(egui::Label::new(galley.clone()).extend());
-            if let Some((row, start)) = target
-                && row == i
-            {
-                let ci = v.body[s..start.max(s)].chars().count();
-                let rect = galley
-                    .pos_from_cursor(CCursor::new(ci))
-                    .translate(resp.rect.min.to_vec2())
-                    .expand(24.0);
-                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                scrolled = true;
-            }
-        }
+        });
     });
-    scrolled
+    (scrolled, toggle)
+}
+
+/// Khoảng cách dọc giữa hai dòng của body response (px).
+const BODY_LINE_GAP: f32 = 1.0;
+
+/// Dòng body sát nhau như trình soạn thảo: theme để 7 px giữa các phần tử, và `horizontal` giữ
+/// chiều cao tối thiểu = interact_size.y (28 px cho nút bấm) — mỗi dòng sẽ cao gần gấp đôi chữ.
+fn tight_lines(ui: &mut Ui, row_h: f32) {
+    ui.spacing_mut().item_spacing.y = BODY_LINE_GAP;
+    ui.spacing_mut().interact_size.y = row_h;
+}
+
+/// Tam giác thu gọn:▸ khi đã thu gọn, ▾ khi đang mở (vẽ tay, không cần font có ký tự này).
+fn fold_arrow(ui: &Ui, rect: egui::Rect, folded: bool, hovered: bool, p: &Palette) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.28;
+    let pts = if folded {
+        vec![
+            c + vec2(-r * 0.6, -r),
+            c + vec2(r * 0.9, 0.0),
+            c + vec2(-r * 0.6, r),
+        ]
+    } else {
+        vec![
+            c + vec2(-r, -r * 0.6),
+            c + vec2(r, -r * 0.6),
+            c + vec2(0.0, r * 0.9),
+        ]
+    };
+    let color = if hovered { p.text } else { p.weak };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }
 
 /// Khung Response của Socket.IO (như Postman): trạng thái, ô tìm, lọc Tất cả/Đã gửi/Đã nhận, xoá;
@@ -2192,7 +2372,9 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     let mut keep = true;
     let mut ok = false;
     let can_pick = s.picking.is_none();
+    let dark = s.dark_mode;
     let mut pick = None;
+    let mut action = None;
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -2291,7 +2473,7 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
                     ui.label(format!("Xoá \"{label}\"? Xoá thư mục sẽ xoá cả bên trong."));
                 }
                 Dialog::Environments(d) => environments_dialog(ui, d),
-                Dialog::Settings(d) => settings_dialog(ui, d),
+                Dialog::Settings(d) => action = settings_dialog(ui, d, dark),
             }
             ui.horizontal(|ui| {
                 if ui.button("OK").clicked() {
@@ -2306,6 +2488,13 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     if !keep {
         return;
     }
+    if let Some(a) = action
+        && let Some(next) = settings_action(ctx, s, a)
+    {
+        // Import/Export/cURL thay chỗ Cài đặt (mỗi lúc một hộp thoại); sửa proxy chưa OK thì bỏ.
+        s.dialog = Some(next);
+        return;
+    }
     if let Some(target) = pick {
         s.request_pick(target);
     }
@@ -2313,10 +2502,59 @@ fn dialogs(ctx: &egui::Context, s: &mut AppState) {
     s.dialog = if ok { confirm(s, dialog) } else { Some(dialog) };
 }
 
-/// Nội dung hộp thoại Cài đặt. Hiện chỉ có mục Proxy.
-fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
+/// Nội dung hộp thoại Cài đặt: Giao diện, Dữ liệu (import/export), Proxy.
+/// Giao diện và Dữ liệu có hiệu lực ngay (trả về việc cần làm); Proxy áp dụng khi bấm OK.
+fn settings_dialog(
+    ui: &mut Ui,
+    d: &mut crate::state::Settings,
+    dark: bool,
+) -> Option<SettingsAction> {
     let p = Palette::of(ui);
-    ui.label(RichText::new("Proxy").strong());
+    let mut action = None;
+    let section = |ui: &mut Ui, title: &str| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(title).strong());
+    };
+
+    section(ui, "Giao diện");
+    ui.horizontal(|ui| {
+        if ui.selectable_label(!dark, "Sáng").clicked() && dark {
+            action = Some(SettingsAction::Theme(false));
+        }
+        if ui.selectable_label(dark, "Tối").clicked() && !dark {
+            action = Some(SettingsAction::Theme(true));
+        }
+    });
+    ui.separator();
+
+    section(ui, "Dữ liệu");
+    ui.horizontal(|ui| {
+        if ui
+            .button("Import collection…")
+            .on_hover_text("Nhập file JSON / XML / Postman / Yaak thành thư mục mới")
+            .clicked()
+        {
+            action = Some(SettingsAction::Import);
+        }
+        if ui
+            .button("Export collection…")
+            .on_hover_text("Xuất collection ra JSON / XML / Postman")
+            .clicked()
+        {
+            action = Some(SettingsAction::Export);
+        }
+        if ui
+            .button("Import cURL…")
+            .on_hover_text("Dán lệnh curl để điền vào request đang mở")
+            .clicked()
+        {
+            action = Some(SettingsAction::ImportCurl);
+        }
+    });
+    ui.label(RichText::new("Mẹo: dán lệnh curl thẳng vào ô URL cũng được.").color(p.weak));
+    ui.separator();
+
+    section(ui, "Proxy");
     let proxy = &mut d.proxy;
     ui.horizontal(|ui| {
         ui.radio_value(&mut proxy.mode, ProxyMode::Off, "Tắt");
@@ -2366,6 +2604,7 @@ fn settings_dialog(ui: &mut Ui, d: &mut crate::state::Settings) {
         }
     }
     ui.add_space(6.0);
+    action
 }
 
 fn confirm(s: &mut AppState, dialog: Dialog) -> Option<Dialog> {
@@ -2462,6 +2701,38 @@ mod tests {
         c.add_request(None, "Ping", RequestSpec::get("http://h/p"))
             .unwrap();
         AppState::new(PathBuf::from("x.json"), c)
+    }
+
+    /// Đang gửi: Esc huỷ (trừ khi hộp thoại đang mở), màn "Đã huỷ" vẽ được, gửi lại được.
+    #[test]
+    fn escape_cancels_sending_request_unless_dialog_is_open() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.send();
+        frame(&ctx, &mut s, vec![]); // vẽ màn "Đang gửi…" có nút Huỷ
+        let (job, _) = s.outbox.remove(0);
+
+        s.dialog = Some(Dialog::ImportCurl {
+            text: String::new(),
+        });
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(s.is_sending(), "Esc khi có hộp thoại là của hộp thoại");
+
+        s.dialog = None;
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!s.is_sending());
+        assert_eq!(s.response, ResponseState::Cancelled);
+        assert_eq!(s.cancel, [job], "App phải báo worker dừng job");
+        frame(&ctx, &mut s, vec![]);
+
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::Enter, egui::Modifiers::COMMAND)],
+        );
+        assert!(s.is_sending(), "huỷ xong gửi lại được");
     }
 
     #[test]
@@ -2694,6 +2965,69 @@ mod tests {
             !s.search.scroll_pending,
             "dòng chứa chỗ khớp phải được dựng và cuộn tới"
         );
+    }
+
+    #[test]
+    fn body_rows_are_as_tall_as_one_text_line() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, false);
+        let mut heights = (0.0, 0.0, 0.0);
+        ctx.run_ui(Default::default(), |ui| {
+            let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+            let loose = ui.horizontal(|ui| ui.monospace("x")).response.rect.height();
+            ui.scope(|ui| {
+                tight_lines(ui, row_h);
+                let a = ui.horizontal(|ui| ui.monospace("1")).response.rect;
+                let b = ui.horizontal(|ui| ui.monospace("2")).response.rect;
+                heights = (loose, a.height(), b.top() - a.top());
+            });
+            assert!(row_h > 0.0);
+            heights.0 = loose - row_h;
+        })
+        .drop_without_applying_deltas();
+        let (extra_loose, h, step) = heights;
+        assert!(extra_loose > 5.0, "theme mặc định thưa hơn một dòng chữ");
+        assert!(step - h <= BODY_LINE_GAP + 0.01, "khoảng cách {step} - {h}");
+        assert!(h < 20.0, "mỗi dòng body cao {h} px");
+    }
+
+    #[test]
+    fn folded_json_renders_and_search_inside_fold_reveals_it() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "application/json")],
+                body: r#"{"a":{"ẩn":"giá trị cần tìm"},"b":2}"#.into(),
+                size_bytes: 10,
+                elapsed_ms: 1,
+            }),
+        );
+        frame(&ctx, &mut s, vec![]);
+        s.toggle_fold(1);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("chưa có response")
+        };
+        assert_eq!(v.folded_end(1), Some(3));
+        frame(&ctx, &mut s, vec![]);
+
+        s.search.open = true;
+        s.search.query = "cần tìm".into();
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("chưa có response")
+        };
+        assert!(
+            v.folds.is_empty(),
+            "chỗ khớp trong khối thu gọn phải mở khối ra"
+        );
+        assert!(!s.search.scroll_pending, "đã cuộn tới chỗ khớp");
     }
 
     #[test]
@@ -3063,6 +3397,96 @@ mod tests {
             frame(&ctx, &mut s, vec![]);
             assert_eq!(s.dialog, Some(Dialog::Settings(d)));
         }
+    }
+
+    /// Import/Export/cURL nằm trong Cài đặt: chọn thì Cài đặt nhường chỗ cho hộp thoại tương ứng.
+    /// (Không thử đổi giao diện ở đây vì nó ghi file cấu hình thật của người dùng.)
+    #[test]
+    fn settings_dialog_opens_import_export_and_curl() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for dark in [false, true] {
+            s.dark_mode = dark;
+            s.dialog = Some(Dialog::Settings(s.settings.clone()));
+            frame(&ctx, &mut s, vec![]);
+            assert!(
+                matches!(s.dialog, Some(Dialog::Settings(_))),
+                "vẽ được, còn mở"
+            );
+        }
+        assert_eq!(
+            settings_action(&ctx, &mut s, SettingsAction::Import),
+            Some(Dialog::ImportCollection {
+                path: String::new(),
+                format: None
+            })
+        );
+        assert!(matches!(
+            settings_action(&ctx, &mut s, SettingsAction::Export),
+            Some(Dialog::ExportCollection {
+                format: Format::Xml,
+                ..
+            })
+        ));
+        assert_eq!(
+            settings_action(&ctx, &mut s, SettingsAction::ImportCurl),
+            Some(Dialog::ImportCurl {
+                text: String::new()
+            })
+        );
+    }
+
+    /// Không lặp thông tin: không vẽ tên app (đã có trên thanh tiêu đề cửa sổ) và tên file; tên
+    /// collection chỉ hiện một lần (đầu cột trái); không có nhãn "chưa lưu" (nút Lưu đổi màu).
+    #[test]
+    fn no_duplicate_app_or_collection_name() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.dirty = true;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, &mut s));
+        fn texts(sh: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+        out.drop_without_applying_deltas();
+        let count = |needle: &str| all.iter().filter(|t| t.contains(needle)).count();
+        assert_eq!(count("rest-tool"), 0, "{all:?}");
+        assert_eq!(count("x.json"), 0, "tên file chỉ trong tooltip");
+        assert_eq!(count("● chưa lưu"), 0);
+        assert_eq!(
+            count("MẪU"),
+            1,
+            "tên collection một lần, đầu cột trái: {all:?}"
+        );
+    }
+
+    /// Thanh trên cùng gọn: ở cửa sổ hẹp (900 px) các nút vẫn nằm trọn trong cửa sổ và không đè lên
+    /// tên collection.
+    #[test]
+    fn top_bar_fits_narrow_window() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.dirty = true;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| draw(ui, &mut s))
+            .drop_without_applying_deltas();
+        let gear = ctx
+            .read_response(Id::unique(SETTINGS_BUTTON_ID))
+            .expect("không thấy nút cài đặt")
+            .rect;
+        assert!(gear.max.x <= 900.0 && gear.min.y < 40.0, "{gear:?}");
     }
 
     #[test]

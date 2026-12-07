@@ -12,6 +12,7 @@ use rest_tool_core::{
     HttpClient, ProxySettings, RequestSpec, ResponseData, SioCommand, SioEvent, socketio,
 };
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::task::AbortHandle;
 
 /// Kết quả gửi về giao diện.
 #[derive(Debug)]
@@ -24,6 +25,8 @@ pub enum Output {
 
 enum Msg {
     Job(u64, RequestSpec),
+    /// Dừng request HTTP `id` nếu nó còn chạy (bỏ kết nối, không gửi kết quả).
+    Cancel(u64),
     /// Đổi proxy: bỏ client cũ, việc sau tạo client mới theo cấu hình này.
     Proxy(ProxySettings),
     /// Mở kết nối Socket.IO `id`; kết nối cũ (nếu có) bị ngắt.
@@ -79,8 +82,19 @@ impl Worker {
                     let mut client: Option<Result<HttpClient, String>> = None;
                     // Kết nối Socket.IO hiện tại: id và nơi gửi lệnh.
                     let mut sio: Option<(u64, UnboundedSender<SioCommand>)> = None;
+                    // Request HTTP đang chạy (mỗi request của GUI tối đa một), để huỷ được.
+                    let mut http: Vec<(u64, AbortHandle)> = Vec::new();
                     while let Some(msg) = job_rx.recv().await {
                         let (id, spec, is_sio) = match msg {
+                            Msg::Cancel(id) => {
+                                http.retain(|(cur, h)| {
+                                    if *cur == id {
+                                        h.abort();
+                                    }
+                                    *cur != id && !h.is_finished()
+                                });
+                                continue;
+                            }
                             Msg::Proxy(p) => {
                                 if p != proxy {
                                     proxy = p;
@@ -120,7 +134,7 @@ impl Worker {
                                 }
                             });
                         } else {
-                            tokio::spawn(async move {
+                            let task = tokio::spawn(async move {
                                 let result = match c {
                                     Ok(c) => c.execute(&spec).await.map_err(|e| e.to_string()),
                                     Err(e) => Err(e),
@@ -128,6 +142,9 @@ impl Worker {
                                 let _ = out.send(Output::Http(id, result));
                                 wake();
                             });
+                            // Bỏ handle của request đã xong để danh sách không lớn dần.
+                            http.retain(|(_, h)| !h.is_finished());
+                            http.push((id, task.abort_handle()));
                         }
                     }
                 });
@@ -138,6 +155,10 @@ impl Worker {
 
     pub fn submit(&self, id: u64, spec: RequestSpec) {
         let _ = self.jobs.send(Msg::Job(id, spec));
+    }
+
+    pub fn cancel(&self, id: u64) {
+        let _ = self.jobs.send(Msg::Cancel(id));
     }
 
     pub fn set_proxy(&self, proxy: ProxySettings) {
@@ -209,6 +230,33 @@ mod tests {
         w.set_proxy(ProxySettings::off());
         w.submit(3, RequestSpec::get(target));
         assert!(http(&w).1.is_err());
+    }
+
+    #[test]
+    fn cancel_drops_running_request_without_result() {
+        let web = testkit::http_server();
+        let w = Worker::spawn(ProxySettings::off(), || {});
+
+        w.submit(1, RequestSpec::get(web.url("/slow/1500")));
+        w.submit(3, RequestSpec::get(web.url("/slow/400"))); // chạy song song với 1
+        thread::sleep(Duration::from_millis(100)); // để request kịp chạy
+        w.cancel(1);
+        w.cancel(9); // id lạ: bỏ qua
+        w.submit(2, RequestSpec::get(web.url("/hello")));
+        let (id, r) = http(&w);
+        assert_eq!(id, 2);
+        assert_eq!(r.unwrap().body, "hello");
+        // Huỷ 1 không ảnh hưởng request song song 3.
+        let (id, r) = http(&w);
+        assert_eq!(id, 3);
+        assert!(r.is_ok());
+
+        // Request 1 đã bị dừng: quá thời gian nó lẽ ra trả về vẫn không có kết quả.
+        thread::sleep(Duration::from_millis(2000));
+        assert!(
+            w.try_recv().is_none(),
+            "request đã huỷ không được trả kết quả"
+        );
     }
 
     fn sio_spec(url: String) -> RequestSpec {

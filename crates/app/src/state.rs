@@ -1038,8 +1038,8 @@ pub struct AppState {
     pub var_popup: Option<VarPopup>,
     /// Request đang chờ gửi đi; App lấy ra và chuyển cho worker.
     pub outbox: Vec<(u64, RequestSpec)>,
-    /// Job HTTP vừa bị huỷ khi đã chuyển cho worker; App báo worker dừng nó.
-    pub cancel: Option<u64>,
+    /// Job HTTP vừa bị huỷ khi đã chuyển cho worker; App báo worker dừng chúng.
+    pub cancel: Vec<u64>,
     /// Giao diện tối (mặc định sáng).
     pub dark_mode: bool,
     /// Cài đặt app (proxy). App gửi proxy cho worker khi khác lần gửi trước.
@@ -1056,8 +1056,23 @@ pub struct AppState {
     pub sio: SioState,
     /// Việc Socket.IO chờ App chuyển cho worker.
     pub sio_outbox: Vec<SioOut>,
-    in_flight: Option<u64>,
+    /// Request HTTP đang chạy: (request đã gửi nó, job). Mỗi request tối đa một job; các request
+    /// khác nhau chạy song song.
+    jobs: Vec<(Option<ItemId>, u64)>,
+    /// Kết quả về khi đang xem request khác, chờ hiện lúc quay lại (một bản mỗi request,
+    /// bị lấy ra — không chép — khi chọn lại request đó).
+    parked: Vec<(ItemId, ResponseState)>,
     next_job: u64,
+}
+
+/// Dấu cạnh request trong cây.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    None,
+    /// Đang gửi.
+    Running,
+    /// Đã có kết quả, chưa xem.
+    Ready,
 }
 
 impl AppState {
@@ -1074,7 +1089,7 @@ impl AppState {
             dialog: None,
             var_popup: None,
             outbox: Vec::new(),
-            cancel: None,
+            cancel: Vec::new(),
             dark_mode: false,
             settings: Settings::default(),
             search: Search::default(),
@@ -1083,7 +1098,8 @@ impl AppState {
             picking: None,
             sio: SioState::default(),
             sio_outbox: Vec::new(),
-            in_flight: None,
+            jobs: Vec::new(),
+            parked: Vec::new(),
             next_job: 1,
         }
     }
@@ -1156,6 +1172,7 @@ impl AppState {
         }
         self.collection_path = path.to_path_buf();
         self.dirty = false;
+        self.drop_orphans(true);
         self.clear_selection();
         true
     }
@@ -1168,10 +1185,17 @@ impl AppState {
         }
         if let Some(r) = self.collection.request(id) {
             self.editor = Editor::from_spec(&r.name, &r.spec);
-            // Kết quả của request cũ không được hiện ở request mới: huỷ luôn.
-            self.abort_send();
             self.selected = Some(id);
-            self.response = ResponseState::None;
+            // Request cũ (nếu đang gửi) chạy tiếp; request này đang gửi thì hiện chờ, có kết quả
+            // về lúc đang ở request khác thì hiện kết quả đó.
+            self.response = if self.is_sending() {
+                ResponseState::Waiting
+            } else if let Some(pos) = self.parked.iter().position(|(i, _)| *i == id) {
+                self.response_gen += 1;
+                self.parked.swap_remove(pos).1
+            } else {
+                ResponseState::None
+            };
             self.curl_warnings.clear();
             // Body JSON viết liền (ví dụ từ file cũ): định dạng để dễ đọc. Chỉ đổi khoảng trắng nên
             // không đánh dấu "chưa lưu"; bản đẹp được ghi ra file ở lần lưu kế tiếp.
@@ -1186,7 +1210,6 @@ impl AppState {
 
     fn clear_selection(&mut self) {
         self.sio_stop();
-        self.abort_send();
         self.var_popup = None;
         self.selected = None;
         self.editor = Editor::default();
@@ -1378,8 +1401,24 @@ impl AppState {
 
     // --- Gửi ---------------------------------------------------------------------------
 
+    /// Request đang chọn có đang gửi không (request khác có thể đang chạy song song).
     pub fn is_sending(&self) -> bool {
-        self.in_flight.is_some()
+        self.job_of(self.selected).is_some()
+    }
+
+    fn job_of(&self, item: Option<ItemId>) -> Option<u64> {
+        self.jobs.iter().find(|(i, _)| *i == item).map(|&(_, j)| j)
+    }
+
+    /// Dấu hiện cạnh request trong cây: đang chạy, hoặc có kết quả chưa xem.
+    pub fn mark(&self, id: ItemId) -> Mark {
+        if self.job_of(Some(id)).is_some() {
+            Mark::Running
+        } else if self.parked.iter().any(|(i, _)| *i == id) {
+            Mark::Ready
+        } else {
+            Mark::None
+        }
     }
 
     pub fn send(&mut self) {
@@ -1392,7 +1431,7 @@ impl AppState {
             }
             return;
         }
-        if self.in_flight.is_some() {
+        if self.is_sending() {
             return;
         }
         let spec = self.editor.to_spec();
@@ -1411,43 +1450,69 @@ impl AppState {
         }
         let job = self.next_job;
         self.next_job += 1;
-        self.in_flight = Some(job);
+        self.jobs.push((self.selected, job));
         self.response = ResponseState::Waiting;
         self.outbox.push((job, spec));
     }
 
-    /// Huỷ request HTTP đang gửi (nút Huỷ, Esc). Không gửi gì thì không làm gì.
+    /// Huỷ request HTTP đang gửi của request đang chọn (nút Huỷ, Esc). Không gửi gì thì thôi.
     pub fn cancel_send(&mut self) {
-        if self.abort_send() {
+        if let Some(pos) = self.jobs.iter().position(|(i, _)| *i == self.selected) {
+            self.abort_job(pos);
             self.response = ResponseState::Cancelled;
         }
     }
 
-    /// Bỏ job đang chờ: chưa tới worker thì rút khỏi outbox, đã tới thì nhờ App báo worker dừng.
-    /// Kết quả đến muộn bị `receive` bỏ qua vì không còn `in_flight`.
-    fn abort_send(&mut self) -> bool {
-        let Some(job) = self.in_flight.take() else {
-            return false;
-        };
+    /// Bỏ job thứ `pos`: chưa tới worker thì rút khỏi outbox, đã tới thì nhờ App báo worker dừng.
+    /// Kết quả đến muộn bị `receive` bỏ qua vì job không còn trong `jobs`.
+    fn abort_job(&mut self, pos: usize) {
+        let (_, job) = self.jobs.swap_remove(pos);
         let queued = self.outbox.len();
         self.outbox.retain(|(id, _)| *id != job);
         if self.outbox.len() == queued {
-            self.cancel = Some(job);
+            self.cancel.push(job);
         }
-        true
     }
 
-    /// Nhận kết quả từ worker. Kết quả của job cũ (không còn chờ) bị bỏ qua.
-    pub fn receive(&mut self, job: u64, result: Result<ResponseData, String>) {
-        if self.in_flight != Some(job) {
-            return;
+    /// Huỷ job và bỏ kết quả chờ xem của những request không còn trong collection
+    /// (`all`: bỏ hết, khi đổi file collection vì id của file mới có thể trùng id cũ).
+    fn drop_orphans(&mut self, all: bool) {
+        let mut pos = self.jobs.len();
+        while pos > 0 {
+            pos -= 1;
+            let alive = |i: Option<ItemId>| i.is_some_and(|i| self.collection.request(i).is_some());
+            if all || !alive(self.jobs[pos].0) {
+                self.abort_job(pos);
+            }
         }
-        self.in_flight = None;
-        self.response_gen += 1;
-        self.response = match result {
+        if all {
+            self.parked = Vec::new();
+        } else {
+            let col = &self.collection;
+            self.parked.retain(|(i, _)| col.request(*i).is_some());
+        }
+    }
+
+    /// Nhận kết quả từ worker. Kết quả của job đã huỷ bị bỏ qua. Kết quả của request không đang
+    /// chọn được giữ lại (một bản mỗi request) để hiện khi quay lại request đó.
+    pub fn receive(&mut self, job: u64, result: Result<ResponseData, String>) {
+        let Some(pos) = self.jobs.iter().position(|&(_, j)| j == job) else {
+            return;
+        };
+        let (item, _) = self.jobs.swap_remove(pos);
+        let state = match result {
             Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
             Err(e) => ResponseState::Failed(e),
         };
+        if item != self.selected {
+            if let Some(id) = item {
+                self.parked.retain(|(i, _)| *i != id);
+                self.parked.push((id, state));
+            }
+            return;
+        }
+        self.response_gen += 1;
+        self.response = state;
     }
 
     // --- Socket.IO ----------------------------------------------------------------------
@@ -1718,6 +1783,7 @@ impl AppState {
             .is_some_and(|sel| sel == id || is_descendant(&self.collection, id, sel));
         if report(&mut self.status, self.collection.remove(id)).is_some() {
             self.dirty = true;
+            self.drop_orphans(false);
             if selected_inside {
                 self.clear_selection();
             }
@@ -2076,7 +2142,7 @@ mod tests {
         s.send();
         s.cancel_send();
         assert!(s.outbox.is_empty());
-        assert_eq!(s.cancel, None);
+        assert!(s.cancel.is_empty());
         assert!(!s.is_sending());
         assert_eq!(s.response, ResponseState::Cancelled);
 
@@ -2084,24 +2150,110 @@ mod tests {
         s.send();
         let (job, _) = s.outbox.remove(0);
         s.cancel_send();
-        assert_eq!(s.cancel, Some(job));
+        assert_eq!(s.cancel, [job]);
         s.receive(job, Ok(data("{}", "application/json")));
         assert_eq!(s.response, ResponseState::Cancelled);
+        assert_eq!(
+            s.mark(list),
+            Mark::None,
+            "kết quả đã huỷ không được giữ lại"
+        );
 
         // Không gửi gì thì Huỷ không làm gì; gửi lại được ngay.
-        s.cancel = None;
+        s.cancel.clear();
         s.cancel_send();
-        assert_eq!(s.cancel, None);
+        assert!(s.cancel.is_empty());
         s.send();
         assert!(s.is_sending());
 
-        // Chuyển sang request khác khi đang gửi: huỷ, không hiện kết quả cũ ở request mới.
-        let (job, _) = s.outbox.remove(0);
+        // Chọn request khác khi đang gửi: request khác không bị chặn, huỷ ở đó không đụng job cũ.
+        s.outbox.clear();
         s.select(ping);
         assert!(!s.is_sending());
-        assert_eq!(s.cancel, Some(job));
-        s.receive(job, Ok(data("{}", "application/json")));
+        s.cancel_send();
+        assert!(s.cancel.is_empty());
+        assert_eq!(s.mark(list), Mark::Running);
+    }
+
+    /// Request A đang gửi thì chuyển sang B: B gửi được ngay, A chạy tiếp; kết quả A về lúc đang ở B
+    /// được giữ và hiện khi quay lại A (một lần, lấy ra chứ không chép).
+    #[test]
+    fn requests_run_in_parallel_and_keep_result_until_viewed() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+
+        s.select(ping);
         assert_eq!(s.response, ResponseState::None);
+        assert!(!s.is_sending(), "B không bị chặn bởi A");
+        s.send();
+        let (b, spec) = s.outbox.remove(0);
+        assert_eq!(spec.url, "http://h/ping");
+        assert_eq!(s.mark(list), Mark::Running);
+        assert_eq!(s.mark(ping), Mark::Running);
+
+        // A xong khi đang ở B: không hiện ở B, giữ lại cho A.
+        let before = s.response_gen;
+        s.receive(a, Ok(data("{\"a\":1}", "application/json")));
+        assert_eq!(s.response, ResponseState::Waiting, "B vẫn đang chờ");
+        assert_eq!(s.response_gen, before);
+        assert_eq!(s.mark(list), Mark::Ready);
+
+        // Quay lại A khi B còn chạy: thấy kết quả A; B vẫn chạy.
+        s.select(list);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("{:?}", s.response)
+        };
+        assert_eq!(v.body, "{\n  \"a\": 1\n}");
+        assert_eq!(s.mark(list), Mark::None, "đã xem: không giữ bản thứ hai");
+        assert!(!s.is_sending());
+
+        // Lỗi của B cũng được giữ; quay lại B thì thấy, đang chờ thì hiện chờ.
+        s.receive(b, Err("hết giờ".into()));
+        assert_eq!(s.mark(ping), Mark::Ready);
+        s.select(ping);
+        assert_eq!(s.response, ResponseState::Failed("hết giờ".into()));
+
+        // B đang gửi khi quay lại B: hiện "Đang gửi".
+        s.send();
+        s.select(list);
+        s.select(ping);
+        assert_eq!(s.response, ResponseState::Waiting);
+        assert!(s.is_sending());
+    }
+
+    /// Xoá request đang chạy/đang giữ kết quả: huỷ job và bỏ kết quả. Đổi file collection: bỏ hết.
+    #[test]
+    fn deleting_or_switching_collection_drops_jobs_and_kept_results() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+        s.select(ping);
+        s.send(); // chưa tới worker
+        s.receive(a, Ok(data("{}", "application/json")));
+        s.select(list);
+        s.send();
+        let (a2, _) = s.outbox.pop().unwrap();
+        s.select(ping);
+
+        s.delete(list);
+        assert_eq!(s.cancel, [a2], "job của request bị xoá phải dừng");
+        assert_eq!(s.mark(list), Mark::None);
+        assert_eq!(
+            s.mark(ping),
+            Mark::Running,
+            "request khác không bị ảnh hưởng"
+        );
+
+        let dir = std::env::temp_dir().join(format!("rt-019b-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.dirty = false; // không ghi t.json ra thư mục làm việc
+        assert!(s.switch_collection(&dir.join("moi.json")));
+        assert!(s.outbox.is_empty(), "request chưa tới worker bị rút ra");
+        assert_eq!(s.mark(ping), Mark::None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

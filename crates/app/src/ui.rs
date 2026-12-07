@@ -18,7 +18,7 @@ use crate::vars::VarHit;
 use crate::config;
 use crate::file_dialog;
 use crate::state::{
-    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS,
+    AppState, AuthMode, Dialog, Editor, EnvDraft, FormRow, HeaderRow, MAX_MATCHES, METHODS, Mark,
     PickTarget, ResponseState, ResponseView, Search, SioDir, SioFilter, SioOut,
 };
 use crate::theme::{self, Palette};
@@ -75,10 +75,10 @@ impl App {
 
     fn dispatch(&mut self, ctx: &egui::Context) {
         // Huỷ chỉ có nghĩa khi worker đã chạy (job đã được chuyển đi).
-        if let Some(job) = self.state.cancel.take()
-            && let Some(w) = &self.worker
-        {
-            w.cancel(job);
+        for job in self.state.cancel.drain(..) {
+            if let Some(w) = &self.worker {
+                w.cancel(job);
+            }
         }
         if self.state.outbox.is_empty() && self.state.sio_outbox.is_empty() {
             return;
@@ -583,7 +583,7 @@ fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>
             }
             Item::Request(r) => {
                 let selected = s.selected == Some(r.id);
-                let resp = request_row(ui, &r.spec.method, &r.name, selected);
+                let resp = request_row(ui, &r.spec.method, &r.name, selected, s.mark(r.id));
                 if resp.clicked() {
                     actions.push(TreeAction::Select(r.id));
                 }
@@ -640,7 +640,15 @@ fn item_menu(
 }
 
 /// Một hàng request trong cây: badge method + tên, cả hàng bấm được, nền khi rê chuột/được chọn.
-fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::Response {
+/// Bên phải: "…" khi request đang gửi, chấm màu khi đã có kết quả chưa xem (vẽ tĩnh, không
+/// làm app vẽ lại liên tục như spinner).
+fn request_row(
+    ui: &mut Ui,
+    method: &str,
+    name: &str,
+    selected: bool,
+    mark: Mark,
+) -> egui::Response {
     let p = Palette::of(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -674,7 +682,32 @@ fn request_row(ui: &mut Ui, method: &str, name: &str, selected: bool) -> egui::R
             FontId::proportional(13.5),
             if selected { p.accent } else { p.text },
         );
+        let right = rect.right_center() - vec2(10.0, 0.0);
+        match mark {
+            Mark::None => {}
+            Mark::Running => {
+                painter.text(
+                    right,
+                    Align2::RIGHT_CENTER,
+                    "…",
+                    FontId::proportional(13.5),
+                    p.weak,
+                );
+            }
+            Mark::Ready => {
+                painter.circle_filled(right - vec2(3.0, 0.0), 3.5, p.accent);
+            }
+        }
     }
+    let tip = match mark {
+        Mark::None => None,
+        Mark::Running => Some("Đang gửi"),
+        Mark::Ready => Some("Đã có kết quả, chưa xem"),
+    };
+    let resp = match tip {
+        Some(t) => resp.on_hover_text(t),
+        None => resp,
+    };
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -2613,7 +2646,7 @@ mod tests {
         frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
         assert!(!s.is_sending());
         assert_eq!(s.response, ResponseState::Cancelled);
-        assert_eq!(s.cancel, Some(job), "App phải báo worker dừng job");
+        assert_eq!(s.cancel, [job], "App phải báo worker dừng job");
         frame(&ctx, &mut s, vec![]);
 
         frame(

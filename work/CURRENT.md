@@ -3,8 +3,8 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: YYYY-MM-DD HH:MM
-- Gốc: main @ <commit>
+- Cập nhật: 2026-12-06
+- Gốc: dev @ 65100f8
 
 ## Mục tiêu
 
@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261204-json-so-dong-thu-gon (task 018).
+Nhánh claude/20261206-huy-request đã push; người dùng tự tạo PR vào dev.

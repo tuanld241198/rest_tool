@@ -648,35 +648,130 @@ fn search_results(ui: &mut Ui, s: &AppState, actions: &mut Vec<TreeAction>) {
     }
 }
 
-/// Thanh ngang các request đang mở: bấm để chuyển, × (hoặc chuột giữa) để đóng.
+/// Việc người dùng chọn trên thanh tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabAction {
+    Select(ItemId),
+    Close(ItemId),
+    /// Đóng mọi tab trừ tab này (None = đóng tất cả).
+    CloseOthers(Option<ItemId>),
+}
+
+/// Id nút mũi tên (danh sách tab, đóng tất cả) ở cuối thanh tab.
+pub const TAB_MENU_ID: &str = "tab-menu";
+
+/// Thanh ngang các request đang mở: bấm để chuyển, × (hoặc chuột giữa) để đóng, chuột phải để đóng
+/// tab khác/tất cả. Không có thanh trượt: tab nhiều quá thì cuộn bằng con lăn, hoặc mở nút mũi tên
+/// ở cuối thanh để thấy mọi tab; tab đang xem luôn được cuộn vào tầm nhìn.
 fn tab_bar(ui: &mut Ui, s: &mut AppState) {
-    let mut select = None;
-    let mut close = None;
-    ScrollArea::horizontal()
-        .id_salt("tab-bar")
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for &id in &s.tabs {
-                    let Some(r) = s.collection.request(id) else {
-                        continue;
-                    };
-                    let selected = s.selected == Some(id);
-                    let (open, shut) = tab_chip(ui, r, selected, s.mark(id));
-                    if shut {
-                        close = Some(id);
-                    } else if open {
-                        select = Some(id);
-                    }
+    let mut action = None;
+    // Tab vừa đổi (bấm trong cây, kết quả tìm, menu): cuộn tới nó.
+    let last_id = Id::unique("tab-bar-last-selected");
+    let last: Option<ItemId> = ui.data(|d| d.get_temp(last_id)).flatten();
+    let reveal = last != s.selected;
+    ui.data_mut(|d| d.insert_temp(last_id, s.selected));
+
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let arrow = tab_menu_button(ui).on_hover_text("Các tab đang mở");
+        egui::Popup::menu(&arrow).show(|ui| {
+            for &id in &s.tabs {
+                let Some(r) = s.collection.request(id) else {
+                    continue;
+                };
+                let text = format!("{}  {}", short_method(&r.spec.method), r.name);
+                if ui
+                    .selectable_label(s.selected == Some(id), text)
+                    .on_hover_text(&r.spec.url)
+                    .clicked()
+                {
+                    action = Some(TabAction::Select(id));
+                    ui.close();
                 }
-            });
+            }
+            ui.separator();
+            if s.selected.is_some() && s.tabs.len() > 1 && ui.button("Đóng tab khác").clicked() {
+                action = Some(TabAction::CloseOthers(s.selected));
+                ui.close();
+            }
+            if ui.button("Đóng tất cả tab").clicked() {
+                action = Some(TabAction::CloseOthers(None));
+                ui.close();
+            }
         });
-    if let Some(id) = close {
-        s.close_tab(id);
-    } else if let Some(id) = select {
-        s.select(id);
+        ui.add_space(4.0);
+        ScrollArea::horizontal()
+            .id_salt("tab-bar")
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for &id in &s.tabs {
+                        let Some(r) = s.collection.request(id) else {
+                            continue;
+                        };
+                        let selected = s.selected == Some(id);
+                        let (resp, shut) = tab_chip(ui, r, selected, s.mark(id));
+                        if selected && reveal {
+                            resp.scroll_to_me(None);
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Đóng").clicked() {
+                                action = Some(TabAction::Close(id));
+                                ui.close();
+                            }
+                            if s.tabs.len() > 1 && ui.button("Đóng tab khác").clicked() {
+                                action = Some(TabAction::CloseOthers(Some(id)));
+                                ui.close();
+                            }
+                            if ui.button("Đóng tất cả tab").clicked() {
+                                action = Some(TabAction::CloseOthers(None));
+                                ui.close();
+                            }
+                        });
+                        if shut {
+                            action = Some(TabAction::Close(id));
+                        } else if resp.clicked() {
+                            action = Some(TabAction::Select(id));
+                        }
+                    }
+                });
+            });
+    });
+    match action {
+        Some(TabAction::Select(id)) => s.select(id),
+        Some(TabAction::Close(id)) => s.close_tab(id),
+        Some(TabAction::CloseOthers(keep)) => {
+            if let Some(id) = keep {
+                s.select(id);
+            }
+            s.close_other_tabs(keep);
+        }
+        None => {}
     }
+}
+
+/// Nút mũi tên xuống tự vẽ (tam giác đặc), không phụ thuộc font có glyph ▾ hay không.
+fn tab_menu_button(ui: &mut Ui) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, Id::unique(TAB_MENU_ID), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, p.row_hover);
+    }
+    let c = rect.center();
+    let color = if resp.hovered() { p.accent } else { p.text };
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-5.0, -2.5),
+            c + vec2(5.0, -2.5),
+            c + vec2(0.0, 3.5),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Id nút đóng của tab `id` (để test bấm được).
@@ -685,13 +780,13 @@ pub fn tab_close_id(id: ItemId) -> Id {
 }
 
 /// Một tab: badge method, tên (cắt bớt nếu dài), dấu đang chạy/có kết quả, nút ×.
-/// Trả về (bấm vào tab, bấm đóng).
+/// Trả về (response của tab, bấm đóng).
 fn tab_chip(
     ui: &mut Ui,
     r: &rest_tool_core::SavedRequest,
     selected: bool,
     mark: Mark,
-) -> (bool, bool) {
+) -> (egui::Response, bool) {
     let p = Palette::of(ui);
     let short = short_method(&r.spec.method);
     let name_color = if selected { p.accent } else { p.text };
@@ -765,7 +860,7 @@ fn tab_chip(
         .on_hover_text(&r.spec.url)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let shut = close_resp.clicked() || resp.middle_clicked();
-    (resp.clicked(), shut)
+    (resp, shut)
 }
 
 fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>) {
@@ -3724,6 +3819,57 @@ mod tests {
         click_at(&ctx, &mut s, close_ping.center());
         assert_eq!(s.tabs, [list]);
         assert_eq!(s.selected, Some(list));
+    }
+
+    /// Task 023 (góp ý): nhiều tab thì không có thanh trượt mà có nút mũi tên ở cuối thanh, nằm trọn
+    /// trong cửa sổ; menu của nó liệt kê mọi tab (bấm để chuyển) và đóng được tất cả tab.
+    #[test]
+    fn tab_menu_arrow_lists_tabs_and_closes_all() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for i in 0..crate::state::MAX_TABS {
+            let id = s
+                .collection
+                .add_request(
+                    None,
+                    format!("Request có tên khá dài số {i}"),
+                    RequestSpec::get(format!("http://h/{i}")),
+                )
+                .unwrap();
+            s.select(id);
+        }
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        let arrow = ctx.read_response(Id::unique(TAB_MENU_ID)).unwrap().rect;
+        assert!(arrow.max.x <= 1200.0 && arrow.min.y < 80.0, "{arrow:?}");
+
+        // Mở menu, chọn tab đầu (đã bị cuộn khỏi tầm nhìn).
+        click_at(&ctx, &mut s, arrow.center());
+        let first = s.tabs[0];
+        let texts = drawn_texts(&ctx, &mut s);
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t.ends_with("Request có tên khá dài số 0"))
+            .expect("menu phải liệt kê tab");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        assert_eq!(s.selected, Some(first));
+
+        // Mở lại menu, đóng tất cả.
+        click_at(&ctx, &mut s, arrow.center());
+        let texts = drawn_texts(&ctx, &mut s);
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t == "Đóng tất cả tab")
+            .expect("thiếu Đóng tất cả tab");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.selected, None);
+        let texts = drawn_texts(&ctx, &mut s);
+        let n = texts
+            .iter()
+            .filter(|(t, _)| t == "Request có tên khá dài số 9")
+            .count();
+        assert_eq!(n, 1, "chỉ còn trong cây, không còn tab: {texts:?}");
     }
 
     /// Task 023: gõ vào ô tìm thì cột trái chỉ còn request có URL khớp (kèm URL); bấm để mở.

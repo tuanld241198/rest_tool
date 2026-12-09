@@ -36,3 +36,4 @@ Người dùng (2026-12-09):
    `state::tests::find_requests_matches_url_case_insensitively`; ô tìm thay cây bằng kết quả, bấm để
    mở — `ui::tests::request_filter_lists_matching_urls_and_opens_on_click`.
 6. Verify PASS, RAM trong ngân sách.
+7. Góp ý 1: thanh tab không có thanh trượt; nút mũi tên cuối thanh liệt kê mọi tab, có "Đóng tất cả tab" và "Đóng tab khác" (cả ở menu chuột phải tab) — `ui::tests::tab_menu_arrow_lists_tabs_and_closes_all`, `state::tests::close_other_and_all_tabs`.

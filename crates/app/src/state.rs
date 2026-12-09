@@ -1295,6 +1295,19 @@ impl AppState {
         }
     }
 
+    /// Đóng mọi tab trừ `keep` (None = đóng hết, về request nháp).
+    pub fn close_other_tabs(&mut self, keep: Option<ItemId>) {
+        let others: Vec<ItemId> = self
+            .tabs
+            .iter()
+            .copied()
+            .filter(|&t| Some(t) != keep)
+            .collect();
+        for t in others {
+            self.close_tab(t);
+        }
+    }
+
     /// Request có URL chứa `query` (không phân biệt hoa thường, so với URL thô chưa thay biến),
     /// theo thứ tự trong cây.
     pub fn find_requests(&self, query: &str) -> Vec<&SavedRequest> {
@@ -2414,6 +2427,35 @@ mod tests {
 
         // Đóng tab cuối: về request nháp.
         s.close_tab(list);
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.selected, None);
+        assert_eq!(s.response, ResponseState::None);
+    }
+
+    /// Đóng tab khác giữ tab chỉ định (và chọn nó); đóng tất cả thì huỷ mọi job, về request nháp.
+    #[test]
+    fn close_other_and_all_tabs() {
+        let (mut s, users, list, ping) = state();
+        let third = s
+            .collection
+            .add_request(Some(users), "Third", RequestSpec::get("http://h/3"))
+            .unwrap();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+        s.select(ping);
+        s.select(third);
+        s.send();
+        let (c, _) = s.outbox.remove(0);
+
+        s.close_other_tabs(Some(ping));
+        assert_eq!(s.tabs, [ping]);
+        assert_eq!(s.selected, Some(ping));
+        assert_eq!(s.editor.url, "http://h/ping");
+        assert_eq!(s.cancel, [a, c]);
+
+        s.select(list);
+        s.close_other_tabs(None);
         assert!(s.tabs.is_empty());
         assert_eq!(s.selected, None);
         assert_eq!(s.response, ResponseState::None);

@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261209-tab-ket-qua-tim-kiem (task 023).
+Tạo PR cho nhánh claude/20261209-tab-ket-qua-tim-kiem (task 023, đã có góp ý 1).

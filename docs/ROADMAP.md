@@ -24,6 +24,7 @@
 | 020 | [Request chạy song song khi chuyển request](tasks/020-request-song-song.md) | Xong trên nhánh — [report](../reports/020-request-song-song.md) |
 | 021 | [Gọn thanh công cụ, chuyển Import/Export/cURL/giao diện vào Cài đặt](tasks/021-thanh-cong-cu.md) | Xong trên nhánh — [report](../reports/021-thanh-cong-cu.md) |
 | 022 | [Bỏ dải tên app/collection trên thanh trên cùng](tasks/022-bo-ten-thanh-tren.md) | Xong trên nhánh — [report](../reports/022-bo-ten-thanh-tren.md) |
+| 024 | [Response body: xuống dòng field dài, giữ bôi đen khi cuộn](tasks/024-response-xuong-dong-boi-den.md) | Xong trên nhánh — [report](../reports/024-response-xuong-dong-boi-den.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

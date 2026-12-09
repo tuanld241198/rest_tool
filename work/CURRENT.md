@@ -3,8 +3,8 @@
 - Task: (không có)
 - Nhánh: (chưa có — tạo bằng /bat-dau)
 - Trạng thái: idle
-- Cập nhật: 2026-12-07
-- Gốc: dev @ 156781f
+- Cập nhật: YYYY-MM-DD HH:MM
+- Gốc: main @ <commit>
 
 ## Mục tiêu
 
@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Nhánh claude/20261207-bo-ten-thanh-tren đã push; người dùng tự tạo PR vào dev.
+Tạo PR cho nhánh claude/20261209-response-xuong-dong-boi-den (task 024) và claude/20261209-tab-ket-qua-tim-kiem (task 023).

@@ -313,6 +313,10 @@ pub struct ResponseView {
     pub folds: Vec<(u32, u32)>,
     /// Các dòng còn hiện khi có khối thu gọn (rỗng = hiện tất cả, không tốn gì).
     pub visible: Vec<u32>,
+    /// Bề rộng (px) đã dùng để xuống dòng; 0 = chưa xuống dòng theo khung (cắt theo `MAX_ROW_BYTES`).
+    pub wrap_px: u32,
+    /// Vùng bôi đen: (byte neo, byte đầu con trỏ), theo body nên không mất khi cuộn.
+    pub sel: Option<(usize, usize)>,
 }
 
 /// Dòng dài hơn mức này được cắt thành nhiều dòng hiển thị (JSON/HTML viết liền một dòng).
@@ -344,6 +348,57 @@ pub fn display_rows(body: &str) -> (Vec<u32>, Vec<u32>) {
     rows.shrink_to_fit();
     cont.shrink_to_fit();
     (rows, cont)
+}
+
+/// Như `display_rows` nhưng xuống dòng theo bề rộng: một dòng hiển thị không rộng quá `max_w`
+/// (theo `width` của từng ký tự; luôn có ít nhất một ký tự). Dùng để body vừa khung, không cuộn ngang.
+pub fn wrap_rows(
+    body: &str,
+    max_w: f32,
+    mut width: impl FnMut(char) -> f32,
+) -> (Vec<u32>, Vec<u32>) {
+    let mut rows = vec![0u32];
+    let mut cont = Vec::new();
+    let mut start = 0;
+    for line in body.split_inclusive('\n') {
+        let end = start + line.len();
+        let mut x = 0.0;
+        for (i, c) in line.char_indices() {
+            if c == '\n' || c == '\r' {
+                continue;
+            }
+            let w = width(c);
+            if x > 0.0 && x + w > max_w {
+                cont.push(rows.len() as u32);
+                rows.push((start + i) as u32);
+                x = 0.0;
+            }
+            x += w;
+        }
+        if end < body.len() {
+            rows.push(end as u32);
+        }
+        start = end;
+    }
+    rows.shrink_to_fit();
+    cont.shrink_to_fit();
+    (rows, cont)
+}
+
+/// Từ chứa byte `at` (nháy đúp để chọn): dừng ở khoảng trắng, nháy kép và dấu câu của JSON.
+pub fn word_at(body: &str, at: usize) -> (usize, usize) {
+    let stop = |c: char| c.is_whitespace() || matches!(c, '"' | ',' | ':' | '{' | '}' | '[' | ']');
+    let at = at.min(body.len());
+    let start = body[..at]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| stop(c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = body[at..]
+        .char_indices()
+        .find(|&(_, c)| stop(c))
+        .map_or(body.len(), |(i, _)| at + i);
+    (start, end)
 }
 
 /// Vị trí dấu đóng khớp với `{`/`[` ở byte `open` (bỏ qua ngoặc trong chuỗi). None nếu body bị cắt.
@@ -518,6 +573,39 @@ impl ResponseView {
         (s, e)
     }
 
+    /// Xuống dòng lại theo bề rộng `max_w` px (đổi cỡ khung). Khối thu gọn được giữ (đổi qua byte rồi
+    /// về dòng mới). Không làm gì nếu bề rộng không đổi.
+    pub fn rewrap(&mut self, max_w: f32, width: impl FnMut(char) -> f32) {
+        let px = max_w.max(1.0) as u32;
+        if px == self.wrap_px {
+            return;
+        }
+        let folds: Vec<(usize, usize)> = self
+            .folds
+            .iter()
+            .map(|&(s, e)| {
+                (
+                    self.rows[s as usize] as usize,
+                    self.rows[e as usize] as usize,
+                )
+            })
+            .collect();
+        (self.rows, self.cont) = wrap_rows(&self.body, px as f32, width);
+        self.wrap_px = px;
+        self.folds = folds
+            .into_iter()
+            .map(|(s, e)| (self.row_of(s) as u32, self.row_of(e) as u32))
+            .collect();
+        self.rebuild_visible();
+    }
+
+    /// Vùng bôi đen đã sắp (đầu, cuối); None nếu không có hoặc rỗng.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.sel?;
+        let (s, e) = (a.min(b), a.max(b).min(self.body.len()));
+        (s < e).then_some((s, e))
+    }
+
     /// Dòng hiển thị chứa byte `at`.
     pub fn row_of(&self, at: usize) -> usize {
         self.rows
@@ -572,6 +660,8 @@ impl ResponseView {
             pretty,
             folds: Vec::new(),
             visible: Vec::new(),
+            wrap_px: 0,
+            sel: None,
         }
     }
 }
@@ -2296,6 +2386,80 @@ mod tests {
             ResponseView::from_data(data("", "text/plain")).rows,
             vec![0]
         );
+    }
+
+    /// Task 024: dòng dài xuống dòng theo bề rộng khung (ký tự rộng hẹp khác nhau), không mất chữ,
+    /// phần xuống dòng không có số dòng riêng.
+    #[test]
+    fn long_lines_wrap_to_width() {
+        let body = "{\n  \"token\": \"abcdefghijkl\",\n  \"tên\": \"Hà Nội\"\n}";
+        let mut v = ResponseView::from_data(data(body, "application/json"));
+        // Mỗi ký tự ASCII rộng 1, ký tự có dấu rộng 2; khung rộng 10.
+        let w = |c: char| if c.is_ascii() { 1.0 } else { 2.0 };
+        v.rewrap(10.0, w);
+        let rows: Vec<_> = (0..v.rows.len())
+            .map(|i| {
+                let (s, e) = v.row(i);
+                v.body[s..e].to_string()
+            })
+            .collect();
+        for r in &rows {
+            let width: f32 = r.chars().map(w).sum();
+            assert!(width <= 10.0, "{r:?} rộng {width}: {rows:?}");
+        }
+        assert_eq!(rows.concat(), body.replace('\n', ""));
+        assert_eq!(v.line_count(), 4, "số dòng thật không đổi");
+        assert_eq!(v.line_no(1), Some(2));
+        assert_eq!(v.line_no(2), None, "phần xuống dòng");
+        assert_eq!(v.wrap_px, 10);
+
+        // Khung hẹp hơn một ký tự: vẫn mỗi dòng ít nhất một ký tự, không lặp vô hạn.
+        v.rewrap(1.0, |_| 5.0);
+        assert_eq!(v.row(0), (0, 1));
+    }
+
+    /// Thu gọn khối rồi đổi bề rộng khung: khối vẫn thu gọn đúng khối đó.
+    #[test]
+    fn rewrap_keeps_folds() {
+        let body = r#"{"a":{"x":"rất dài rất dài rất dài","y":2},"b":1}"#;
+        let mut v = ResponseView::from_data(data(body, "application/json"));
+        v.toggle_fold(1); // "a": { ... }
+        let hidden_before: Vec<_> = (0..v.visible_len())
+            .map(|k| {
+                let (s, e) = v.row(v.visible_row(k));
+                v.body[s..e].trim().to_string()
+            })
+            .collect();
+        v.rewrap(12.0, |_| 1.0);
+        let opener = v.row_of(v.body.find("\"a\"").unwrap());
+        assert!(v.folded_end(opener).is_some(), "{:?}", v.folds);
+        let shown: String = (0..v.visible_len())
+            .map(|k| {
+                let (s, e) = v.row(v.visible_row(k));
+                v.body[s..e].trim().to_string()
+            })
+            .collect();
+        assert!(!shown.contains("rất dài"), "{shown}");
+        assert_eq!(hidden_before.concat(), shown);
+    }
+
+    #[test]
+    fn word_at_stops_at_json_punctuation_and_selection_is_ordered() {
+        let body = r#"{"id": "a1-b2.c3", "n": 42}"#;
+        let at = body.find("b2").unwrap();
+        let (s, e) = word_at(body, at);
+        assert_eq!(&body[s..e], "a1-b2.c3");
+        let (s, e) = word_at(body, body.find("42").unwrap() + 1);
+        assert_eq!(&body[s..e], "42");
+        let (s, e) = word_at("Hà Nội", 1);
+        assert_eq!(&"Hà Nội"[s..e], "Hà");
+
+        let mut v = ResponseView::from_data(data(body, "text/plain"));
+        assert_eq!(v.selection(), None);
+        v.sel = Some((9, 3));
+        assert_eq!(v.selection(), Some((3, 9)));
+        v.sel = Some((5, 5));
+        assert_eq!(v.selection(), None, "nhấn không kéo: không có vùng chọn");
     }
 
     #[test]

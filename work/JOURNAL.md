@@ -63,3 +63,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-07 021: người dùng thử tay trên app thật, ổn; ghi vào report.
 - 2026-12-07 022 XONG: bỏ dải tên app/collection/file và nhãn chưa lưu trên thanh trên cùng; tên collection lên đầu cột trái; verify PASS, push claude/20261207-bo-ten-thanh-tren.
 - 2026-12-07 022: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-09 024 XONG: body response xuống dòng theo khung (chỉ cuộn dọc), bôi đen tự quản lý theo byte (cuộn/kéo thanh trượt không mất, kéo ra ngoài tự cuộn, nháy đúp, Ctrl+C); verify PASS, heap json 7.69→5.24 MB, push claude/20261209-response-xuong-dong-boi-den.

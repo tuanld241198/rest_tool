@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use rest_tool_core::{
     Auth, BodyKind, Collection, CollectionError, Disabled, DisabledRow, Environment, FormField,
-    Header, Item, ItemId, RequestSpec, ResponseData, SOCKET_IO, SioArg, SioCommand, SioEvent,
-    SocketIoSpec, Variable, parse_curl, prepare, to_curl,
+    Header, Item, ItemId, RequestSpec, ResponseData, SOCKET_IO, SavedRequest, SioArg, SioCommand,
+    SioEvent, SocketIoSpec, Variable, parse_curl, prepare, to_curl,
 };
 
 use rest_tool_core::exchange::{self, Format};
@@ -1149,10 +1149,24 @@ pub struct AppState {
     /// Request HTTP đang chạy: (request đã gửi nó, job). Mỗi request tối đa một job; các request
     /// khác nhau chạy song song.
     jobs: Vec<(Option<ItemId>, u64)>,
-    /// Kết quả về khi đang xem request khác, chờ hiện lúc quay lại (một bản mỗi request,
-    /// bị lấy ra — không chép — khi chọn lại request đó).
-    parked: Vec<(ItemId, ResponseState)>,
+    /// Kết quả của các tab không đang xem, hiện lại khi quay về tab đó (một bản mỗi request, bị lấy
+    /// ra — không chép — khi chọn lại). Cờ `unseen`: kết quả về lúc đang ở request khác, chưa xem.
+    parked: Vec<Parked>,
+    /// Request đang mở thành tab (thứ tự mở). Kết quả chỉ được giữ cho tab đang mở.
+    pub tabs: Vec<ItemId>,
+    /// Ô tìm request theo URL ở cột trái.
+    pub request_filter: String,
     next_job: u64,
+}
+
+/// Số tab tối đa: giới hạn số kết quả được giữ trong RAM. Mở thêm thì tab cũ nhất (không đang
+/// chạy, không đang xem) bị đóng.
+pub const MAX_TABS: usize = 10;
+
+struct Parked {
+    id: ItemId,
+    state: ResponseState,
+    unseen: bool,
 }
 
 /// Dấu cạnh request trong cây.
@@ -1190,6 +1204,8 @@ impl AppState {
             sio_outbox: Vec::new(),
             jobs: Vec::new(),
             parked: Vec::new(),
+            tabs: Vec::new(),
+            request_filter: String::new(),
             next_job: 1,
         }
     }
@@ -1269,20 +1285,27 @@ impl AppState {
 
     // --- Chọn và sửa ----------------------------------------------------------------
 
+    /// Mở request `id` (thành tab nếu chưa có). Kết quả đang hiện của request cũ được cất lại để
+    /// hiện khi quay về tab đó. Bấm lại request đang mở thì không đổi gì.
     pub fn select(&mut self, id: ItemId) {
+        if self.selected == Some(id) || self.collection.request(id).is_none() {
+            return;
+        }
         if self.sio.owner != Some(id) {
             self.sio_stop();
         }
+        self.park_current();
+        self.open_tab(id);
         if let Some(r) = self.collection.request(id) {
             self.editor = Editor::from_spec(&r.name, &r.spec);
             self.selected = Some(id);
             // Request cũ (nếu đang gửi) chạy tiếp; request này đang gửi thì hiện chờ, có kết quả
-            // về lúc đang ở request khác thì hiện kết quả đó.
+            // (đã xem hoặc về lúc đang ở request khác) thì hiện kết quả đó.
             self.response = if self.is_sending() {
                 ResponseState::Waiting
-            } else if let Some(pos) = self.parked.iter().position(|(i, _)| *i == id) {
+            } else if let Some(pos) = self.parked.iter().position(|p| p.id == id) {
                 self.response_gen += 1;
-                self.parked.swap_remove(pos).1
+                self.parked.swap_remove(pos).state
             } else {
                 ResponseState::None
             };
@@ -1296,6 +1319,104 @@ impl AppState {
                 r.spec.body = Some(self.editor.body.clone());
             }
         }
+    }
+
+    /// Cất kết quả (thành công hoặc lỗi) của request đang xem trước khi rời nó. Chuyển (move) chứ
+    /// không chép, nên không tốn thêm RAM.
+    fn park_current(&mut self) {
+        let Some(cur) = self.selected else { return };
+        let state = std::mem::replace(&mut self.response, ResponseState::None);
+        if matches!(state, ResponseState::Done(_) | ResponseState::Failed(_))
+            && self.tabs.contains(&cur)
+        {
+            self.parked.retain(|p| p.id != cur);
+            self.parked.push(Parked {
+                id: cur,
+                state,
+                unseen: false,
+            });
+        }
+    }
+
+    /// Thêm tab cho `id`; quá `MAX_TABS` thì đóng tab cũ nhất không đang chạy (bỏ kết quả của nó).
+    fn open_tab(&mut self, id: ItemId) {
+        if self.tabs.contains(&id) {
+            return;
+        }
+        self.tabs.push(id);
+        while self.tabs.len() > MAX_TABS {
+            let Some(pos) = self
+                .tabs
+                .iter()
+                .position(|&t| t != id && self.job_of(Some(t)).is_none())
+            else {
+                break;
+            };
+            let t = self.tabs.remove(pos);
+            self.parked.retain(|p| p.id != t);
+        }
+    }
+
+    /// Đóng tab: huỷ request đang chạy của nó và bỏ kết quả đang giữ. Đóng tab đang xem thì chuyển
+    /// sang tab bên phải (hoặc bên trái); hết tab thì về request nháp.
+    pub fn close_tab(&mut self, id: ItemId) {
+        let Some(pos) = self.tabs.iter().position(|&t| t == id) else {
+            return;
+        };
+        self.tabs.remove(pos);
+        self.parked.retain(|p| p.id != id);
+        if let Some(j) = self.jobs.iter().position(|(i, _)| *i == Some(id)) {
+            self.abort_job(j);
+        }
+        if self.selected == Some(id) {
+            let next = self
+                .tabs
+                .get(pos)
+                .or_else(|| self.tabs.get(pos.wrapping_sub(1)))
+                .copied();
+            self.response = ResponseState::None;
+            match next {
+                Some(n) => {
+                    self.selected = None;
+                    self.select(n);
+                }
+                None => self.clear_selection(),
+            }
+        }
+    }
+
+    /// Đóng mọi tab trừ `keep` (None = đóng hết, về request nháp).
+    pub fn close_other_tabs(&mut self, keep: Option<ItemId>) {
+        let others: Vec<ItemId> = self
+            .tabs
+            .iter()
+            .copied()
+            .filter(|&t| Some(t) != keep)
+            .collect();
+        for t in others {
+            self.close_tab(t);
+        }
+    }
+
+    /// Request có URL chứa `query` (không phân biệt hoa thường, so với URL thô chưa thay biến),
+    /// theo thứ tự trong cây.
+    pub fn find_requests(&self, query: &str) -> Vec<&SavedRequest> {
+        let q = query.trim();
+        let mut out = Vec::new();
+        if q.is_empty() {
+            return out;
+        }
+        let lower = q.to_lowercase();
+        let mut ids = Vec::new();
+        self.collection.walk(|_, item| {
+            if let Item::Request(r) = item
+                && contains_ci(&r.spec.url, q, &lower)
+            {
+                ids.push(r.id);
+            }
+        });
+        out.extend(ids.into_iter().filter_map(|id| self.collection.request(id)));
+        out
     }
 
     fn clear_selection(&mut self) {
@@ -1348,6 +1469,7 @@ impl AppState {
             self.collection.add_request(parent, name.clone(), spec),
         ) {
             self.dirty = true;
+            self.open_tab(id);
             self.selected = Some(id);
             self.editor.name = name;
             // Kết nối của request nháp đi theo request vừa lưu.
@@ -1504,7 +1626,7 @@ impl AppState {
     pub fn mark(&self, id: ItemId) -> Mark {
         if self.job_of(Some(id)).is_some() {
             Mark::Running
-        } else if self.parked.iter().any(|(i, _)| *i == id) {
+        } else if self.parked.iter().any(|p| p.id == id && p.unseen) {
             Mark::Ready
         } else {
             Mark::None
@@ -1577,9 +1699,11 @@ impl AppState {
         }
         if all {
             self.parked = Vec::new();
+            self.tabs = Vec::new();
         } else {
             let col = &self.collection;
-            self.parked.retain(|(i, _)| col.request(*i).is_some());
+            self.parked.retain(|p| col.request(p.id).is_some());
+            self.tabs.retain(|&t| col.request(t).is_some());
         }
     }
 
@@ -1595,9 +1719,15 @@ impl AppState {
             Err(e) => ResponseState::Failed(e),
         };
         if item != self.selected {
-            if let Some(id) = item {
-                self.parked.retain(|(i, _)| *i != id);
-                self.parked.push((id, state));
+            if let Some(id) = item
+                && self.tabs.contains(&id)
+            {
+                self.parked.retain(|p| p.id != id);
+                self.parked.push(Parked {
+                    id,
+                    state,
+                    unseen: true,
+                });
             }
             return;
         }
@@ -1940,6 +2070,19 @@ fn report<T>(status: &mut Option<Status>, r: Result<T, CollectionError>) -> Opti
             });
             None
         }
+    }
+}
+
+/// `hay` có chứa `needle` không, không phân biệt hoa thường. `lower` = `needle` viết thường.
+/// Chuỗi tìm toàn ASCII (thường gặp với URL) thì so từng byte, không cấp phát.
+fn contains_ci(hay: &str, needle: &str, lower: &str) -> bool {
+    if needle.is_ascii() {
+        let n = needle.as_bytes();
+        hay.as_bytes()
+            .windows(n.len())
+            .any(|w| w.eq_ignore_ascii_case(n))
+    } else {
+        hay.to_lowercase().contains(lower)
     }
 }
 
@@ -2311,6 +2454,178 @@ mod tests {
         s.select(ping);
         assert_eq!(s.response, ResponseState::Waiting);
         assert!(s.is_sending());
+    }
+
+    /// Task 023: kết quả đã xem vẫn còn khi sang request khác rồi quay lại (lỗi cũ: mất kết quả).
+    #[test]
+    fn result_survives_switching_tabs_and_back() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+        s.receive(a, Ok(data("{\"a\":1}", "application/json")));
+        assert!(matches!(s.response, ResponseState::Done(_)));
+
+        s.select(ping);
+        assert_eq!(s.response, ResponseState::None);
+        assert_eq!(s.mark(list), Mark::None, "đã xem rồi: không hiện chấm");
+        s.select(list);
+        let ResponseState::Done(v) = &s.response else {
+            panic!("{:?}", s.response)
+        };
+        assert_eq!(v.body, "{\n  \"a\": 1\n}");
+
+        // Lỗi cũng được giữ; bấm lại request đang mở không xoá kết quả.
+        s.select(ping);
+        s.send();
+        let (b, _) = s.outbox.remove(0);
+        s.receive(b, Err("hết giờ".into()));
+        s.select(ping);
+        assert_eq!(s.response, ResponseState::Failed("hết giờ".into()));
+        s.select(list);
+        s.select(ping);
+        assert_eq!(s.response, ResponseState::Failed("hết giờ".into()));
+        assert_eq!(s.tabs, [list, ping]);
+    }
+
+    /// Đóng tab: bỏ kết quả, huỷ job; đóng tab đang xem thì sang tab bên cạnh, hết tab thì về nháp.
+    #[test]
+    fn closing_tab_frees_result_cancels_job_and_selects_neighbour() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+        s.receive(a, Ok(data("{}", "application/json")));
+        s.select(ping);
+        s.send();
+        let (b, _) = s.outbox.remove(0);
+
+        // Đóng tab không đang xem: kết quả bị bỏ, mở lại thì trống.
+        s.close_tab(list);
+        assert_eq!(s.tabs, [ping]);
+        assert_eq!(s.selected, Some(ping));
+        s.select(list);
+        assert_eq!(s.response, ResponseState::None);
+        assert_eq!(s.tabs, [ping, list]);
+
+        // Đóng tab đang chạy: job bị huỷ, kết quả đến muộn bị bỏ.
+        s.close_tab(ping);
+        assert_eq!(s.cancel, [b]);
+        s.receive(b, Ok(data("{}", "application/json")));
+        assert_eq!(s.mark(ping), Mark::None);
+        assert_eq!(s.selected, Some(list));
+
+        // Đóng tab cuối: về request nháp.
+        s.close_tab(list);
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.selected, None);
+        assert_eq!(s.response, ResponseState::None);
+    }
+
+    /// Đóng tab khác giữ tab chỉ định (và chọn nó); đóng tất cả thì huỷ mọi job, về request nháp.
+    #[test]
+    fn close_other_and_all_tabs() {
+        let (mut s, users, list, ping) = state();
+        let third = s
+            .collection
+            .add_request(Some(users), "Third", RequestSpec::get("http://h/3"))
+            .unwrap();
+        s.select(list);
+        s.send();
+        let (a, _) = s.outbox.remove(0);
+        s.select(ping);
+        s.select(third);
+        s.send();
+        let (c, _) = s.outbox.remove(0);
+
+        s.close_other_tabs(Some(ping));
+        assert_eq!(s.tabs, [ping]);
+        assert_eq!(s.selected, Some(ping));
+        assert_eq!(s.editor.url, "http://h/ping");
+        assert_eq!(s.cancel, [a, c]);
+
+        s.select(list);
+        s.close_other_tabs(None);
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.selected, None);
+        assert_eq!(s.response, ResponseState::None);
+    }
+
+    /// Đóng tab đang xem ở giữa: chọn tab bên phải, không có thì bên trái.
+    #[test]
+    fn closing_selected_tab_picks_right_then_left() {
+        let (mut s, users, list, ping) = state();
+        let third = s
+            .collection
+            .add_request(Some(users), "Third", RequestSpec::get("http://h/3"))
+            .unwrap();
+        s.select(list);
+        s.select(ping);
+        s.select(third);
+        s.select(ping);
+        s.close_tab(ping);
+        assert_eq!(s.selected, Some(third));
+        s.close_tab(third);
+        assert_eq!(s.selected, Some(list));
+        assert_eq!(s.editor.url, "http://h/users");
+    }
+
+    /// Quá MAX_TABS tab: tab cũ nhất không đang chạy bị đóng cùng kết quả của nó (giới hạn RAM).
+    #[test]
+    fn tabs_are_capped_and_oldest_idle_tab_is_dropped() {
+        let (mut s, _, list, _) = state();
+        s.select(list);
+        s.send(); // list đang chạy: không bị đóng
+        let ids: Vec<_> = (0..MAX_TABS)
+            .map(|i| {
+                s.collection
+                    .add_request(
+                        None,
+                        format!("R{i}"),
+                        RequestSpec::get(format!("http://h/{i}")),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        for &id in &ids {
+            s.select(id);
+        }
+        assert_eq!(s.tabs.len(), MAX_TABS);
+        assert!(s.tabs.contains(&list), "tab đang chạy được giữ");
+        assert!(!s.tabs.contains(&ids[0]), "tab cũ nhất không chạy bị đóng");
+        assert_eq!(s.tabs.last(), Some(&ids[MAX_TABS - 1]));
+    }
+
+    /// Xoá request thì tab của nó cũng đóng; đổi collection thì đóng hết tab.
+    #[test]
+    fn deleting_request_closes_its_tab() {
+        let (mut s, _, list, ping) = state();
+        s.select(list);
+        s.select(ping);
+        s.delete(list);
+        assert_eq!(s.tabs, [ping]);
+    }
+
+    /// Tìm request theo URL: không phân biệt hoa thường, cả chữ có dấu, chuỗi rỗng thì không ra gì.
+    #[test]
+    fn find_requests_matches_url_case_insensitively() {
+        let (mut s, _, list, ping) = state();
+        let viet = s
+            .collection
+            .add_request(None, "Việt", RequestSpec::get("http://h/Tìm-Kiếm"))
+            .unwrap();
+        let ids = |s: &AppState, q: &str| -> Vec<ItemId> {
+            s.find_requests(q).iter().map(|r| r.id).collect()
+        };
+        assert_eq!(ids(&s, "USERS"), [list]);
+        assert_eq!(ids(&s, "http://h/"), [list, ping, viet]);
+        assert_eq!(ids(&s, " ping "), [ping]);
+        assert_eq!(ids(&s, "tìm-kiếm"), [viet]);
+        assert!(ids(&s, "").is_empty());
+        assert!(
+            ids(&s, "List").is_empty(),
+            "chỉ tìm theo URL, không theo tên"
+        );
     }
 
     /// Xoá request đang chạy/đang giữ kết quả: huỷ job và bỏ kết quả. Đổi file collection: bỏ hết.

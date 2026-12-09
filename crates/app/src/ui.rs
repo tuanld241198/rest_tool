@@ -194,6 +194,16 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| sidebar(ui, s));
+    // Thanh tab nằm trên cả editor lẫn response (bên phải cột trái). Chưa mở tab nào thì không vẽ.
+    if !s.tabs.is_empty() {
+        egui::Panel::top("tabs")
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .inner_margin(Margin::symmetric(8, 4)),
+            )
+            .show(ui, |ui| tab_bar(ui, s));
+    }
     // min_size: nếu không, panel co theo nội dung khung hình đầu (lúc chưa có response) và giữ luôn.
     egui::Panel::bottom("response")
         .resizable(true)
@@ -547,9 +557,33 @@ fn sidebar(ui: &mut Ui, s: &mut AppState) {
         }
     });
     ui.add_space(4.0);
+    // Tìm request theo URL: có chữ thì thay cây bằng danh sách phẳng các request khớp.
+    ui.horizontal(|ui| {
+        let clear = !s.request_filter.is_empty();
+        let w = ui.available_width() - if clear { 28.0 } else { 0.0 };
+        ui.add(
+            TextEdit::singleline(&mut s.request_filter)
+                .id(Id::unique(REQUEST_FILTER_ID))
+                .hint_text("Tìm theo URL…")
+                .desired_width(w),
+        );
+        if clear
+            && ui
+                .add(egui::Button::new("×").frame(false))
+                .on_hover_text("Xoá ô tìm")
+                .clicked()
+        {
+            s.request_filter.clear();
+        }
+    });
+    ui.add_space(4.0);
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if !s.request_filter.trim().is_empty() {
+                search_results(ui, s, &mut actions);
+                return;
+            }
             if s.collection.items.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
@@ -583,6 +617,155 @@ fn sidebar(ui: &mut Ui, s: &mut AppState) {
             TreeAction::MoveInto(id, folder) => s.move_into(id, folder),
         }
     }
+}
+
+/// Id ô tìm request theo URL ở cột trái.
+pub const REQUEST_FILTER_ID: &str = "request-filter";
+
+/// Các request có URL khớp ô tìm: tên (badge method) và URL bên dưới, bấm để mở.
+fn search_results(ui: &mut Ui, s: &AppState, actions: &mut Vec<TreeAction>) {
+    let p = Palette::of(ui);
+    let found = s.find_requests(&s.request_filter);
+    if found.is_empty() {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Không có request nào có URL khớp.").color(p.weak));
+        return;
+    }
+    for r in found {
+        let selected = s.selected == Some(r.id);
+        let resp = request_row(ui, &r.spec.method, &r.name, selected, s.mark(r.id));
+        if resp.clicked() {
+            actions.push(TreeAction::Select(r.id));
+        }
+        resp.context_menu(|ui| item_menu(ui, s, r.id, &r.name, false, actions));
+        ui.horizontal(|ui| {
+            ui.add_space(52.0);
+            ui.add(
+                egui::Label::new(RichText::new(&r.spec.url).small().monospace().color(p.weak))
+                    .truncate(),
+            );
+        });
+    }
+}
+
+/// Thanh ngang các request đang mở: bấm để chuyển, × (hoặc chuột giữa) để đóng.
+fn tab_bar(ui: &mut Ui, s: &mut AppState) {
+    let mut select = None;
+    let mut close = None;
+    ScrollArea::horizontal()
+        .id_salt("tab-bar")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for &id in &s.tabs {
+                    let Some(r) = s.collection.request(id) else {
+                        continue;
+                    };
+                    let selected = s.selected == Some(id);
+                    let (open, shut) = tab_chip(ui, r, selected, s.mark(id));
+                    if shut {
+                        close = Some(id);
+                    } else if open {
+                        select = Some(id);
+                    }
+                }
+            });
+        });
+    if let Some(id) = close {
+        s.close_tab(id);
+    } else if let Some(id) = select {
+        s.select(id);
+    }
+}
+
+/// Id nút đóng của tab `id` (để test bấm được).
+pub fn tab_close_id(id: ItemId) -> Id {
+    Id::unique("tab-close").with(id)
+}
+
+/// Một tab: badge method, tên (cắt bớt nếu dài), dấu đang chạy/có kết quả, nút ×.
+/// Trả về (bấm vào tab, bấm đóng).
+fn tab_chip(
+    ui: &mut Ui,
+    r: &rest_tool_core::SavedRequest,
+    selected: bool,
+    mark: Mark,
+) -> (bool, bool) {
+    let p = Palette::of(ui);
+    let short = short_method(&r.spec.method);
+    let name_color = if selected { p.accent } else { p.text };
+    let mut job = LayoutJob::single_section(
+        r.name.clone(),
+        TextFormat::simple(FontId::proportional(13.0), name_color),
+    );
+    job.wrap.max_width = 160.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let name = ui.painter().layout_job(job);
+    let badge_w = 34.0;
+    let mark_w = if mark == Mark::None { 0.0 } else { 12.0 };
+    let close_w = 18.0;
+    let width = 8.0 + badge_w + name.size().x + 6.0 + mark_w + close_w + 4.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 4.0 - close_w / 2.0, rect.center().y),
+        vec2(close_w, close_w),
+    );
+    let close_resp = ui
+        .interact(close_rect, tab_close_id(r.id), Sense::click())
+        .on_hover_text("Đóng tab");
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        let bg = if selected {
+            p.row_selected
+        } else if resp.hovered() {
+            p.row_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, 6.0, bg);
+        painter.text(
+            rect.left_center() + vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            short,
+            FontId::monospace(10.5),
+            p.method(&r.spec.method),
+        );
+        let name_pos = rect.left_center() + vec2(8.0 + badge_w, -name.size().y / 2.0);
+        painter.galley(name_pos, name, name_color);
+        let mark_x = close_rect.left() - 6.0;
+        match mark {
+            Mark::None => {}
+            Mark::Running => {
+                painter.text(
+                    egui::pos2(mark_x, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "…",
+                    FontId::proportional(13.0),
+                    p.weak,
+                );
+            }
+            Mark::Ready => {
+                painter.circle_filled(egui::pos2(mark_x - 3.0, rect.center().y), 3.5, p.accent);
+            }
+        }
+        if close_resp.hovered() {
+            painter.rect_filled(close_rect, 4.0, p.row_hover);
+        }
+        painter.text(
+            close_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            FontId::proportional(14.0),
+            if close_resp.hovered() { p.text } else { p.weak },
+        );
+    }
+    let resp = resp
+        .on_hover_text(&r.spec.url)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let shut = close_resp.clicked() || resp.middle_clicked();
+    (resp.clicked(), shut)
 }
 
 fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>) {
@@ -658,6 +841,17 @@ fn item_menu(
     }
 }
 
+/// Method viết tắt cho badge (tối đa 4 ký tự để cột tên thẳng hàng).
+fn short_method(method: &str) -> String {
+    let upper = method.to_ascii_uppercase();
+    match upper.as_str() {
+        "DELETE" => "DEL".into(),
+        "OPTIONS" => "OPT".into(),
+        rest_tool_core::SOCKET_IO => "SIO".into(),
+        _ => upper,
+    }
+}
+
 /// Một hàng request trong cây: badge method + tên, cả hàng bấm được, nền khi rê chuột/được chọn.
 /// Bên phải: "…" khi request đang gửi, chấm màu khi đã có kết quả chưa xem (vẽ tĩnh, không
 /// làm app vẽ lại liên tục như spinner).
@@ -680,17 +874,10 @@ fn request_row(
             Color32::TRANSPARENT
         };
         painter.rect_filled(rect, 6.0, bg);
-        let upper = method.to_ascii_uppercase();
-        let short = match upper.as_str() {
-            "DELETE" => "DEL",
-            "OPTIONS" => "OPT",
-            rest_tool_core::SOCKET_IO => "SIO",
-            other => other,
-        };
         painter.text(
             rect.left_center() + vec2(8.0, 0.0),
             Align2::LEFT_CENTER,
-            short,
+            short_method(method),
             FontId::monospace(10.5),
             p.method(method),
         );
@@ -3467,6 +3654,104 @@ mod tests {
             1,
             "tên collection một lần, đầu cột trái: {all:?}"
         );
+    }
+
+    /// Chữ đã vẽ trong một khung hình, kèm vị trí (góc trên trái) của từng chữ.
+    fn drawn_texts(ctx: &egui::Context, s: &mut AppState) -> Vec<(String, egui::Pos2)> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, s));
+        fn go(sh: &egui::epaint::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| go(s, out)),
+                egui::epaint::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| go(&c.shape, &mut all));
+        out.drop_without_applying_deltas();
+        all
+    }
+
+    /// Task 023: thanh tab hiện các request đã mở; bấm tab thì chuyển và kết quả cũ còn nguyên;
+    /// bấm × thì đóng tab. Chưa mở request nào thì không có thanh tab.
+    #[test]
+    fn tab_bar_switches_keeps_result_and_closes() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        assert!(
+            !drawn_texts(&ctx, &mut s).iter().any(|(t, _)| t == "×"),
+            "chưa có tab"
+        );
+        let list = s
+            .collection
+            .find_by_path(&["Người dùng", "Danh sách"])
+            .unwrap();
+        let ping = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(list);
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![],
+                body: "xin chào".into(),
+                size_bytes: 9,
+                elapsed_ms: 1,
+            }),
+        );
+        s.select(ping);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.tabs, [list, ping]);
+
+        // Bấm vào tên tab "Danh sách" trên thanh tab (ngay bên trái nút × của nó).
+        let close_list = ctx.read_response(tab_close_id(list)).unwrap().rect;
+        click_at(&ctx, &mut s, close_list.left_center() - vec2(30.0, 0.0));
+        assert_eq!(s.selected, Some(list));
+        let ResponseState::Done(v) = &s.response else {
+            panic!("mất kết quả khi quay lại tab: {:?}", s.response)
+        };
+        assert_eq!(v.body, "xin chào");
+
+        // Bấm × của tab Ping: đóng, tab đang xem không đổi.
+        frame(&ctx, &mut s, vec![]);
+        let close_ping = ctx.read_response(tab_close_id(ping)).unwrap().rect;
+        click_at(&ctx, &mut s, close_ping.center());
+        assert_eq!(s.tabs, [list]);
+        assert_eq!(s.selected, Some(list));
+    }
+
+    /// Task 023: gõ vào ô tìm thì cột trái chỉ còn request có URL khớp (kèm URL); bấm để mở.
+    #[test]
+    fn request_filter_lists_matching_urls_and_opens_on_click() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|(t, _)| t == "Người dùng"), "cây thư mục");
+
+        s.request_filter = "H/P".into();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(
+            !texts.iter().any(|(t, _)| t == "Người dùng"),
+            "cây bị thay bằng kết quả: {texts:?}"
+        );
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t == "Ping")
+            .expect("thiếu request khớp");
+        assert!(texts.iter().any(|(t, _)| t == "http://h/p"), "{texts:?}");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        let ping = s.collection.find_by_path(&["Ping"]).unwrap();
+        assert_eq!(s.selected, Some(ping));
+
+        s.request_filter = "không-có".into();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Không có request")));
     }
 
     /// Thanh trên cùng gọn: ở cửa sổ hẹp (900 px) các nút vẫn nằm trọn trong cửa sổ và không đè lên

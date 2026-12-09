@@ -63,3 +63,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-07 021: người dùng thử tay trên app thật, ổn; ghi vào report.
 - 2026-12-07 022 XONG: bỏ dải tên app/collection/file và nhãn chưa lưu trên thanh trên cùng; tên collection lên đầu cột trái; verify PASS, push claude/20261207-bo-ten-thanh-tren.
 - 2026-12-07 022: người dùng thử tay trên app thật, ổn; ghi vào report.
+- 2026-12-09 023: state.rs giữ kết quả theo tab (parked+unseen, tabs, close_tab, MAX_TABS=10, find_requests), 6 test mới pass.
+- 2026-12-09 023 XONG: giữ kết quả theo tab, thanh tab (×, tối đa 10), ô tìm theo URL; verify PASS, heap không đổi, push claude/20261209-tab-ket-qua-tim-kiem.

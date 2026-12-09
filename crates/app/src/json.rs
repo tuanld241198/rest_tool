@@ -17,6 +17,44 @@ pub enum Kind {
     Other,
 }
 
+/// Như `tokenize`, nhưng `in_str` = `text` bắt đầu ở giữa một chuỗi (phần xuống dòng của chuỗi dài):
+/// đoạn tới dấu `"` đóng (hoặc hết `text`) là phần tiếp của chuỗi, phần còn lại tách như thường.
+/// Phần tiếp là key nếu sau dấu đóng là `:`; chưa thấy dấu đóng thì coi là giá trị chuỗi.
+pub fn tokenize_from(text: &str, in_str: bool, mut f: impl FnMut(usize, usize, Kind)) {
+    if !in_str {
+        return tokenize(text, f);
+    }
+    let b = text.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    let mut closed = false;
+    while i < n {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => {
+                i += 1;
+                closed = true;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    let i = i.min(n);
+    let mut j = i;
+    while j < n && b[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    let kind = if closed && j < n && b[j] == b':' {
+        Kind::Key
+    } else {
+        Kind::Str
+    };
+    if i > 0 {
+        f(0, i, kind);
+    }
+    tokenize(&text[i..], |s, e, k| f(s + i, e + i, k));
+}
+
 /// Duyệt `text` và gọi `f(start, end, kind)` cho từng đoạn liên tiếp, phủ kín toàn bộ `text`.
 pub fn tokenize(text: &str, mut f: impl FnMut(usize, usize, Kind)) {
     let b = text.as_bytes();
@@ -163,6 +201,42 @@ mod tests {
             }
         });
         v
+    }
+
+    fn kinds_from(text: &str, in_str: bool) -> Vec<(String, Kind)> {
+        let mut v = Vec::new();
+        let mut at = 0;
+        tokenize_from(text, in_str, |s, e, k| {
+            assert_eq!(s, at, "phủ kín, liên tiếp");
+            at = e;
+            if k != Kind::Other {
+                v.push((text[s..e].to_string(), k));
+            }
+        });
+        assert_eq!(at, text.len());
+        v
+    }
+
+    /// Task 025: phần xuống dòng bắt đầu giữa chuỗi vẫn là chuỗi (hoặc key nếu sau đó là `:`).
+    #[test]
+    fn tokenize_from_inside_string_continues_the_string() {
+        let k = kinds_from(r#"c7_640_360.jpg", "n": 1"#, true);
+        assert_eq!(k[0], ("c7_640_360.jpg\"".into(), Kind::Str));
+        assert_eq!(k[1], (",".into(), Kind::Punct));
+        assert_eq!(k[2], ("\"n\"".into(), Kind::Key));
+
+        let k = kinds_from(r#"ey_dai": {"#, true);
+        assert_eq!(k[0], ("ey_dai\"".into(), Kind::Key));
+
+        // Chưa thấy dấu đóng (chuỗi còn xuống dòng tiếp): cả đoạn là chuỗi.
+        assert_eq!(kinds_from("abc: 1", true), [("abc: 1".into(), Kind::Str)]);
+        // \" trong chuỗi không đóng chuỗi.
+        let k = kinds_from(r#"a\"b", 2"#, true);
+        assert_eq!(k[0], (r#"a\"b""#.into(), Kind::Str));
+        assert_eq!(k[2], ("2".into(), Kind::Num));
+        // Không ở trong chuỗi: như tokenize.
+        assert_eq!(kinds_from("\"x\": 1", false), kinds("\"x\": 1"));
+        assert!(kinds_from("", true).is_empty());
     }
 
     #[test]

@@ -307,6 +307,8 @@ pub struct ResponseView {
     /// Chỉ số các dòng hiển thị là phần cắt tiếp của một dòng dài (không có số dòng riêng).
     /// Thường rỗng; dùng để tính số dòng thật mà không lưu số cho từng dòng.
     pub cont: Vec<u32>,
+    /// Các dòng cắt tiếp bắt đầu giữa một chuỗi JSON (tô màu tiếp chuỗi). Chỉ có sau `rewrap`.
+    pub str_cont: Vec<u32>,
     /// Body đã được định dạng đẹp (`{`/`[` mở khối luôn ở cuối dòng): cho phép thu gọn.
     pub pretty: bool,
     /// Khối JSON đang thu gọn: (dòng mở, dòng đóng), sắp theo dòng mở.
@@ -352,28 +354,46 @@ pub fn display_rows(body: &str) -> (Vec<u32>, Vec<u32>) {
 
 /// Như `display_rows` nhưng xuống dòng theo bề rộng: một dòng hiển thị không rộng quá `max_w`
 /// (theo `width` của từng ký tự; luôn có ít nhất một ký tự). Dùng để body vừa khung, không cuộn ngang.
-pub fn wrap_rows(
-    body: &str,
-    max_w: f32,
-    mut width: impl FnMut(char) -> f32,
-) -> (Vec<u32>, Vec<u32>) {
+pub fn wrap_rows(body: &str, max_w: f32, mut width: impl FnMut(char) -> f32) -> Wrapped {
     let mut rows = vec![0u32];
     let mut cont = Vec::new();
+    let mut str_cont = Vec::new();
     let mut start = 0;
     for line in body.split_inclusive('\n') {
         let end = start + line.len();
         let mut x = 0.0;
+        // Đang ở trong chuỗi "…" (theo cú pháp JSON; chuỗi JSON không chứa xuống dòng thật nên mỗi
+        // dòng bắt đầu ở ngoài chuỗi), và ký tự trước là `\` trong chuỗi.
+        let (mut in_str, mut esc) = (false, false);
+        let mut prev = (0usize, 0.0f32);
         for (i, c) in line.char_indices() {
             if c == '\n' || c == '\r' {
                 continue;
             }
             let w = width(c);
             if x > 0.0 && x + w > max_w {
+                // Không tách `\` khỏi ký tự nó thoát: cắt trước `\` (trừ khi `\` đứng đầu dòng).
+                let (at, carry) = if esc && x > prev.1 {
+                    (prev.0, prev.1)
+                } else {
+                    (i, 0.0)
+                };
                 cont.push(rows.len() as u32);
-                rows.push((start + i) as u32);
-                x = 0.0;
+                if in_str {
+                    str_cont.push(rows.len() as u32);
+                }
+                rows.push((start + at) as u32);
+                x = carry;
             }
             x += w;
+            if esc {
+                esc = false;
+            } else if in_str && c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = !in_str;
+            }
+            prev = (i, w);
         }
         if end < body.len() {
             rows.push(end as u32);
@@ -382,7 +402,20 @@ pub fn wrap_rows(
     }
     rows.shrink_to_fit();
     cont.shrink_to_fit();
-    (rows, cont)
+    str_cont.shrink_to_fit();
+    Wrapped {
+        rows,
+        cont,
+        str_cont,
+    }
+}
+
+/// Kết quả `wrap_rows`.
+pub struct Wrapped {
+    pub rows: Vec<u32>,
+    pub cont: Vec<u32>,
+    /// Dòng cắt tiếp bắt đầu ở giữa một chuỗi "…" (để tô màu tiếp chuỗi).
+    pub str_cont: Vec<u32>,
 }
 
 /// Từ chứa byte `at` (nháy đúp để chọn): dừng ở khoảng trắng, nháy kép và dấu câu của JSON.
@@ -590,13 +623,19 @@ impl ResponseView {
                 )
             })
             .collect();
-        (self.rows, self.cont) = wrap_rows(&self.body, px as f32, width);
+        let w = wrap_rows(&self.body, px as f32, width);
+        (self.rows, self.cont, self.str_cont) = (w.rows, w.cont, w.str_cont);
         self.wrap_px = px;
         self.folds = folds
             .into_iter()
             .map(|(s, e)| (self.row_of(s) as u32, self.row_of(e) as u32))
             .collect();
         self.rebuild_visible();
+    }
+
+    /// Dòng hiển thị `i` là phần cắt tiếp bắt đầu ở giữa một chuỗi "…".
+    pub fn starts_in_string(&self, i: usize) -> bool {
+        self.str_cont.binary_search(&(i as u32)).is_ok()
     }
 
     /// Vùng bôi đen đã sắp (đầu, cuối); None nếu không có hoặc rỗng.
@@ -654,6 +693,7 @@ impl ResponseView {
             headers: data.headers,
             rows,
             cont,
+            str_cont: Vec::new(),
             body,
             truncated,
             is_json,
@@ -2731,6 +2771,49 @@ mod tests {
         // Khung hẹp hơn một ký tự: vẫn mỗi dòng ít nhất một ký tự, không lặp vô hạn.
         v.rewrap(1.0, |_| 5.0);
         assert_eq!(v.row(0), (0, 1));
+    }
+
+    /// Task 025: dòng cắt tiếp nào bắt đầu giữa chuỗi thì được đánh dấu; `\` không bị tách khỏi ký
+    /// tự nó thoát.
+    #[test]
+    fn wrap_marks_rows_starting_inside_string() {
+        let body = "{\n  \"url\": \"abcdefghij\",\n  \"k\": 1234567890123\n}";
+        let mut v = ResponseView::from_data(data(body, "application/json"));
+        v.rewrap(10.0, |_| 1.0);
+        let row_text = |v: &ResponseView, i: usize| {
+            let (s, e) = v.row(i);
+            v.body[s..e].to_string()
+        };
+        for i in 0..v.rows.len() {
+            // Đáp án tính riêng: số dấu " từ đầu dòng thật tới đầu dòng hiển thị là số lẻ.
+            let start = v.rows[i] as usize;
+            let line_start = v.body[..start].rfind('\n').map_or(0, |p| p + 1);
+            let quotes = v.body[line_start..start].matches('"').count();
+            let expect = v.is_cont(i) && quotes % 2 == 1;
+            assert_eq!(
+                v.starts_in_string(i),
+                expect,
+                "dòng {i} {:?}",
+                row_text(&v, i)
+            );
+        }
+        assert!(!v.str_cont.is_empty());
+        // Số dài bị cắt nhưng không phải chuỗi.
+        let num_rows: Vec<_> = (0..v.rows.len())
+            .filter(|&i| v.is_cont(i) && row_text(&v, i).chars().all(|c| c.is_ascii_digit()))
+            .collect();
+        assert!(!num_rows.is_empty());
+        assert!(num_rows.iter().all(|&i| !v.starts_in_string(i)));
+
+        // Chuỗi có \" ngay chỗ cắt: \ và " cùng một dòng.
+        let body = r#"{"a": "xxxxxx\"yy"}"#;
+        let mut v = ResponseView::from_data(data(body, "application/json"));
+        v.rewrap(13.0, |_| 1.0);
+        for i in 0..v.rows.len() {
+            let t = row_text(&v, i);
+            assert!(!t.ends_with('\\'), "tách \\ khỏi ký tự nó thoát: {t:?}");
+            assert!(t.chars().count() <= 13, "{t:?}");
+        }
     }
 
     /// Thu gọn khối rồi đổi bề rộng khung: khối vẫn thu gọn đúng khối đó.

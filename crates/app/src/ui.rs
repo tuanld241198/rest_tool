@@ -2183,8 +2183,10 @@ fn response_body(
                     row_marks.push((ms.max(s) - s, me.min(e) - s));
                 }
                 let line = &v.body[s..e];
+                // Phần xuống dòng của một chuỗi dài: tô màu tiếp chuỗi (không tách từ đầu dòng).
+                let json = v.is_json.then(|| v.starts_in_string(i));
                 let mut job =
-                    code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+                    code_job_from(ui, line, f32::INFINITY, json, &row_marks, current, &[]);
                 let folded = v.folded_end(i);
                 if let Some(end) = folded {
                     // Khối đã thu gọn: "{ … }  (N dòng)".
@@ -2672,6 +2674,28 @@ pub fn code_job(
     current: usize,
     vars: &[crate::vars::VarSpan],
 ) -> LayoutJob {
+    code_job_from(
+        ui,
+        text,
+        wrap,
+        color_json.then_some(false),
+        marks,
+        current,
+        vars,
+    )
+}
+
+/// Như `code_job`; `json` = Some(đang ở giữa chuỗi) để tô màu JSON, kể cả khi `text` là phần xuống
+/// dòng bắt đầu ở giữa một chuỗi dài (Some(true)).
+fn code_job_from(
+    ui: &Ui,
+    text: &str,
+    wrap: f32,
+    json: Option<bool>,
+    marks: &[(usize, usize)],
+    current: usize,
+    vars: &[crate::vars::VarSpan],
+) -> LayoutJob {
     let p = Palette::of(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let (hl, hl_current) = if p.text == theme::DARK.text {
@@ -2713,8 +2737,10 @@ pub fn code_job(
             pos = end;
         }
     };
-    if color_json && text.len() <= JSON_COLOR_MAX {
-        crate::json::tokenize(text, |s, e, kind| push(s, e, p.json(kind)));
+    if let Some(in_str) = json
+        && text.len() <= JSON_COLOR_MAX
+    {
+        crate::json::tokenize_from(text, in_str, |s, e, kind| push(s, e, p.json(kind)));
     } else {
         push(0, text.len(), ui.visuals().text_color());
     }
@@ -3805,6 +3831,49 @@ mod tests {
             .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
             .expect("có đoạn chứa vị trí");
         (s.format.color, s.format.background)
+    }
+
+    /// Task 025: URL dài xuống dòng trong body JSON: phần xuống dòng vẫn màu chuỗi (như phần đầu).
+    #[test]
+    fn wrapped_string_keeps_string_color() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let mut s = sample();
+        let url = format!("https://img.example.vn/{}c7_640_360.jpg", "a".repeat(400));
+        with_body(
+            &mut s,
+            format!("{{\"coverImage\":\"{url}\",\"n\":null}}"),
+            "application/json",
+        );
+        frame(&ctx, &mut s, vec![]);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, &mut s));
+        let str_color = crate::theme::LIGHT.json(crate::json::Kind::Str);
+        let mut tails = Vec::new();
+        fn go(sh: &egui::epaint::Shape, out: &mut Vec<(String, Color32)>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| go(s, out)),
+                egui::epaint::Shape::Text(t) => {
+                    if let Some(sec) = t.galley.job.sections.first() {
+                        out.push((t.galley.text().to_string(), sec.format.color));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|c| go(&c.shape, &mut tails));
+        out.drop_without_applying_deltas();
+        let wrapped: Vec<_> = tails
+            .iter()
+            .filter(|(t, _)| t.starts_with("aaaa") || t.ends_with("c7_640_360.jpg\","))
+            .collect();
+        assert!(!wrapped.is_empty(), "URL phải xuống dòng: {tails:?}");
+        for (t, c) in wrapped {
+            assert_eq!(*c, str_color, "phần xuống dòng {t:?} mất màu chuỗi");
+        }
     }
 
     #[test]

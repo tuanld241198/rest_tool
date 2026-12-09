@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-PR nhánh claude/20261209-response-xuong-dong-boi-den (task 024): đã merge dev (có 023) vào, sửa xung đột; chờ người dùng merge.
+Tạo PR cho nhánh claude/20261209-mau-chuoi-xuong-dong (task 025).

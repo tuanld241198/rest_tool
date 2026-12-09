@@ -194,6 +194,16 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| sidebar(ui, s));
+    // Thanh tab nằm trên cả editor lẫn response (bên phải cột trái). Chưa mở tab nào thì không vẽ.
+    if !s.tabs.is_empty() {
+        egui::Panel::top("tabs")
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .inner_margin(Margin::symmetric(8, 4)),
+            )
+            .show(ui, |ui| tab_bar(ui, s));
+    }
     // min_size: nếu không, panel co theo nội dung khung hình đầu (lúc chưa có response) và giữ luôn.
     egui::Panel::bottom("response")
         .resizable(true)
@@ -547,9 +557,33 @@ fn sidebar(ui: &mut Ui, s: &mut AppState) {
         }
     });
     ui.add_space(4.0);
+    // Tìm request theo URL: có chữ thì thay cây bằng danh sách phẳng các request khớp.
+    ui.horizontal(|ui| {
+        let clear = !s.request_filter.is_empty();
+        let w = ui.available_width() - if clear { 28.0 } else { 0.0 };
+        ui.add(
+            TextEdit::singleline(&mut s.request_filter)
+                .id(Id::unique(REQUEST_FILTER_ID))
+                .hint_text("Tìm theo URL…")
+                .desired_width(w),
+        );
+        if clear
+            && ui
+                .add(egui::Button::new("×").frame(false))
+                .on_hover_text("Xoá ô tìm")
+                .clicked()
+        {
+            s.request_filter.clear();
+        }
+    });
+    ui.add_space(4.0);
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if !s.request_filter.trim().is_empty() {
+                search_results(ui, s, &mut actions);
+                return;
+            }
             if s.collection.items.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
@@ -583,6 +617,250 @@ fn sidebar(ui: &mut Ui, s: &mut AppState) {
             TreeAction::MoveInto(id, folder) => s.move_into(id, folder),
         }
     }
+}
+
+/// Id ô tìm request theo URL ở cột trái.
+pub const REQUEST_FILTER_ID: &str = "request-filter";
+
+/// Các request có URL khớp ô tìm: tên (badge method) và URL bên dưới, bấm để mở.
+fn search_results(ui: &mut Ui, s: &AppState, actions: &mut Vec<TreeAction>) {
+    let p = Palette::of(ui);
+    let found = s.find_requests(&s.request_filter);
+    if found.is_empty() {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Không có request nào có URL khớp.").color(p.weak));
+        return;
+    }
+    for r in found {
+        let selected = s.selected == Some(r.id);
+        let resp = request_row(ui, &r.spec.method, &r.name, selected, s.mark(r.id));
+        if resp.clicked() {
+            actions.push(TreeAction::Select(r.id));
+        }
+        resp.context_menu(|ui| item_menu(ui, s, r.id, &r.name, false, actions));
+        ui.horizontal(|ui| {
+            ui.add_space(52.0);
+            ui.add(
+                egui::Label::new(RichText::new(&r.spec.url).small().monospace().color(p.weak))
+                    .truncate(),
+            );
+        });
+    }
+}
+
+/// Việc người dùng chọn trên thanh tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabAction {
+    Select(ItemId),
+    Close(ItemId),
+    /// Đóng mọi tab trừ tab này (None = đóng tất cả).
+    CloseOthers(Option<ItemId>),
+}
+
+/// Id nút mũi tên (danh sách tab, đóng tất cả) ở cuối thanh tab.
+pub const TAB_MENU_ID: &str = "tab-menu";
+
+/// Thanh ngang các request đang mở: bấm để chuyển, × (hoặc chuột giữa) để đóng, chuột phải để đóng
+/// tab khác/tất cả. Không có thanh trượt: tab nhiều quá thì cuộn bằng con lăn, hoặc mở nút mũi tên
+/// ở cuối thanh để thấy mọi tab; tab đang xem luôn được cuộn vào tầm nhìn.
+fn tab_bar(ui: &mut Ui, s: &mut AppState) {
+    let mut action = None;
+    // Tab vừa đổi (bấm trong cây, kết quả tìm, menu): cuộn tới nó.
+    let last_id = Id::unique("tab-bar-last-selected");
+    let last: Option<ItemId> = ui.data(|d| d.get_temp(last_id)).flatten();
+    let reveal = last != s.selected;
+    ui.data_mut(|d| d.insert_temp(last_id, s.selected));
+
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let arrow = tab_menu_button(ui).on_hover_text("Các tab đang mở");
+        egui::Popup::menu(&arrow).show(|ui| {
+            for &id in &s.tabs {
+                let Some(r) = s.collection.request(id) else {
+                    continue;
+                };
+                let text = format!("{}  {}", short_method(&r.spec.method), r.name);
+                if ui
+                    .selectable_label(s.selected == Some(id), text)
+                    .on_hover_text(&r.spec.url)
+                    .clicked()
+                {
+                    action = Some(TabAction::Select(id));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if s.selected.is_some() && s.tabs.len() > 1 && ui.button("Đóng tab khác").clicked() {
+                action = Some(TabAction::CloseOthers(s.selected));
+                ui.close();
+            }
+            if ui.button("Đóng tất cả tab").clicked() {
+                action = Some(TabAction::CloseOthers(None));
+                ui.close();
+            }
+        });
+        ui.add_space(4.0);
+        ScrollArea::horizontal()
+            .id_salt("tab-bar")
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for &id in &s.tabs {
+                        let Some(r) = s.collection.request(id) else {
+                            continue;
+                        };
+                        let selected = s.selected == Some(id);
+                        let (resp, shut) = tab_chip(ui, r, selected, s.mark(id));
+                        if selected && reveal {
+                            resp.scroll_to_me(None);
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Đóng").clicked() {
+                                action = Some(TabAction::Close(id));
+                                ui.close();
+                            }
+                            if s.tabs.len() > 1 && ui.button("Đóng tab khác").clicked() {
+                                action = Some(TabAction::CloseOthers(Some(id)));
+                                ui.close();
+                            }
+                            if ui.button("Đóng tất cả tab").clicked() {
+                                action = Some(TabAction::CloseOthers(None));
+                                ui.close();
+                            }
+                        });
+                        if shut {
+                            action = Some(TabAction::Close(id));
+                        } else if resp.clicked() {
+                            action = Some(TabAction::Select(id));
+                        }
+                    }
+                });
+            });
+    });
+    match action {
+        Some(TabAction::Select(id)) => s.select(id),
+        Some(TabAction::Close(id)) => s.close_tab(id),
+        Some(TabAction::CloseOthers(keep)) => {
+            if let Some(id) = keep {
+                s.select(id);
+            }
+            s.close_other_tabs(keep);
+        }
+        None => {}
+    }
+}
+
+/// Nút mũi tên xuống tự vẽ (tam giác đặc), không phụ thuộc font có glyph ▾ hay không.
+fn tab_menu_button(ui: &mut Ui) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, Id::unique(TAB_MENU_ID), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, p.row_hover);
+    }
+    let c = rect.center();
+    let color = if resp.hovered() { p.accent } else { p.text };
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-5.0, -2.5),
+            c + vec2(5.0, -2.5),
+            c + vec2(0.0, 3.5),
+        ],
+        color,
+        egui::Stroke::NONE,
+    ));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Id nút đóng của tab `id` (để test bấm được).
+pub fn tab_close_id(id: ItemId) -> Id {
+    Id::unique("tab-close").with(id)
+}
+
+/// Một tab: badge method, tên (cắt bớt nếu dài), dấu đang chạy/có kết quả, nút ×.
+/// Trả về (response của tab, bấm đóng).
+fn tab_chip(
+    ui: &mut Ui,
+    r: &rest_tool_core::SavedRequest,
+    selected: bool,
+    mark: Mark,
+) -> (egui::Response, bool) {
+    let p = Palette::of(ui);
+    let short = short_method(&r.spec.method);
+    let name_color = if selected { p.accent } else { p.text };
+    let mut job = LayoutJob::single_section(
+        r.name.clone(),
+        TextFormat::simple(FontId::proportional(13.0), name_color),
+    );
+    job.wrap.max_width = 160.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let name = ui.painter().layout_job(job);
+    let badge_w = 34.0;
+    let mark_w = if mark == Mark::None { 0.0 } else { 12.0 };
+    let close_w = 18.0;
+    let width = 8.0 + badge_w + name.size().x + 6.0 + mark_w + close_w + 4.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let close_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 4.0 - close_w / 2.0, rect.center().y),
+        vec2(close_w, close_w),
+    );
+    let close_resp = ui
+        .interact(close_rect, tab_close_id(r.id), Sense::click())
+        .on_hover_text("Đóng tab");
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        let bg = if selected {
+            p.row_selected
+        } else if resp.hovered() {
+            p.row_hover
+        } else {
+            Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, 6.0, bg);
+        painter.text(
+            rect.left_center() + vec2(8.0, 0.0),
+            Align2::LEFT_CENTER,
+            short,
+            FontId::monospace(10.5),
+            p.method(&r.spec.method),
+        );
+        let name_pos = rect.left_center() + vec2(8.0 + badge_w, -name.size().y / 2.0);
+        painter.galley(name_pos, name, name_color);
+        let mark_x = close_rect.left() - 6.0;
+        match mark {
+            Mark::None => {}
+            Mark::Running => {
+                painter.text(
+                    egui::pos2(mark_x, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    "…",
+                    FontId::proportional(13.0),
+                    p.weak,
+                );
+            }
+            Mark::Ready => {
+                painter.circle_filled(egui::pos2(mark_x - 3.0, rect.center().y), 3.5, p.accent);
+            }
+        }
+        if close_resp.hovered() {
+            painter.rect_filled(close_rect, 4.0, p.row_hover);
+        }
+        painter.text(
+            close_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            FontId::proportional(14.0),
+            if close_resp.hovered() { p.text } else { p.weak },
+        );
+    }
+    let resp = resp
+        .on_hover_text(&r.spec.url)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let shut = close_resp.clicked() || resp.middle_clicked();
+    (resp, shut)
 }
 
 fn tree(ui: &mut Ui, s: &AppState, items: &[Item], actions: &mut Vec<TreeAction>) {
@@ -658,6 +936,17 @@ fn item_menu(
     }
 }
 
+/// Method viết tắt cho badge (tối đa 4 ký tự để cột tên thẳng hàng).
+fn short_method(method: &str) -> String {
+    let upper = method.to_ascii_uppercase();
+    match upper.as_str() {
+        "DELETE" => "DEL".into(),
+        "OPTIONS" => "OPT".into(),
+        rest_tool_core::SOCKET_IO => "SIO".into(),
+        _ => upper,
+    }
+}
+
 /// Một hàng request trong cây: badge method + tên, cả hàng bấm được, nền khi rê chuột/được chọn.
 /// Bên phải: "…" khi request đang gửi, chấm màu khi đã có kết quả chưa xem (vẽ tĩnh, không
 /// làm app vẽ lại liên tục như spinner).
@@ -680,17 +969,10 @@ fn request_row(
             Color32::TRANSPARENT
         };
         painter.rect_filled(rect, 6.0, bg);
-        let upper = method.to_ascii_uppercase();
-        let short = match upper.as_str() {
-            "DELETE" => "DEL",
-            "OPTIONS" => "OPT",
-            rest_tool_core::SOCKET_IO => "SIO",
-            other => other,
-        };
         painter.text(
             rect.left_center() + vec2(8.0, 0.0),
             Align2::LEFT_CENTER,
-            short,
+            short_method(method),
             FontId::monospace(10.5),
             p.method(method),
         );
@@ -1650,6 +1932,20 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
     }
     ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
     s.reveal_search_target();
+    // Xuống dòng body theo bề rộng khung (chỉ tính lại khi bề rộng đổi).
+    if let ResponseState::Done(v) = &mut s.response {
+        let g = BodyGeometry::of(ui, v);
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        ui.fonts_mut(|f| {
+            v.rewrap(g.text_w, |c| {
+                if c.is_ascii() {
+                    g.char_w
+                } else {
+                    f.glyph_width(&font, c)
+                }
+            })
+        });
+    }
     match &s.response {
         ResponseState::None => {
             ui.add_space(8.0);
@@ -1727,16 +2023,19 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                 search_bar(ui, &mut s.search, &p);
             }
 
-            let mut scrolled = false;
-            let mut toggle = None;
-            let area = ScrollArea::both()
-                .id_salt("response-scroll")
-                .auto_shrink([false, false]);
+            let mut out = BodyOut::default();
             match tab {
                 ResponseTab::Body => {
-                    (scrolled, toggle) = response_body(ui, area, v, &s.search, &p);
+                    // Chỉ cuộn dọc: dòng dài đã xuống dòng theo khung.
+                    let area = ScrollArea::vertical()
+                        .id_salt("response-scroll")
+                        .auto_shrink([false, false]);
+                    out = response_body(ui, area, v, &s.search, &p);
                 }
                 ResponseTab::Headers => {
+                    let area = ScrollArea::both()
+                        .id_salt("response-scroll")
+                        .auto_shrink([false, false]);
                     area.show(ui, |ui| {
                         egui::Grid::new("resp-headers")
                             .num_columns(2)
@@ -1752,11 +2051,19 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                 }
             }
 
-            if scrolled {
+            if out.scrolled {
                 s.search.scroll_pending = false;
             }
-            if let Some(row) = toggle {
+            if let Some(row) = out.toggle {
                 s.toggle_fold(row);
+            }
+            if let Some(sel) = out.sel
+                && let ResponseState::Done(v) = &mut s.response
+            {
+                v.sel = sel;
+            }
+            if out.copied {
+                s.info("Đã chép phần bôi đen");
             }
             if let Some(text) = copy {
                 ui.ctx().copy_text(text);
@@ -1766,17 +2073,68 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
     }
 }
 
-/// Body response: chỉ dựng chữ cho các dòng đang thấy (`show_rows`), mỗi dòng một label chọn được
-/// chữ. Dựng cả body trong một ô text tốn ~200 byte mỗi ký tự (body 512 KB → hơn 100 MB heap).
-/// Bên trái mỗi dòng: số dòng (không chọn được nên không lẫn vào chữ khi chép) và nút thu gọn
-/// khối JSON. Trả về (đã cuộn tới chỗ khớp tìm kiếm đang chọn, dòng vừa bấm thu gọn/mở).
+/// Kích thước cột của body response: số dòng, nút thu gọn, phần chữ (để xuống dòng).
+struct BodyGeometry {
+    gutter_w: f32,
+    fold_w: f32,
+    char_w: f32,
+    /// Bề rộng tối đa của chữ trong một dòng hiển thị.
+    text_w: f32,
+}
+
+impl BodyGeometry {
+    /// Khoảng cách giữa số dòng, nút thu gọn và chữ.
+    const GAP: f32 = 2.0;
+
+    fn of(ui: &Ui, v: &ResponseView) -> Self {
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
+        let digits = v.line_count().max(1).ilog10() as usize + 1;
+        let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let gutter_w = digits as f32 * char_w + 8.0;
+        let fold_w = row_h * 0.8;
+        // Chừa chỗ cho thanh cuộn dọc và chút lề để chữ không chạm mép.
+        let used =
+            gutter_w + fold_w + 2.0 * Self::GAP + ui.spacing().scroll.allocated_width() + 8.0;
+        Self {
+            gutter_w,
+            fold_w,
+            char_w,
+            text_w: (ui.available_width() - used).max(char_w * 8.0),
+        }
+    }
+}
+
+/// Kết quả một lần vẽ body response.
+#[derive(Default)]
+struct BodyOut {
+    /// Đã cuộn tới chỗ khớp tìm kiếm đang chọn.
+    scrolled: bool,
+    /// Dòng vừa bấm thu gọn/mở.
+    toggle: Option<usize>,
+    /// Vùng bôi đen mới (Some(None) = bỏ bôi đen).
+    sel: Option<Option<(usize, usize)>>,
+    /// Vừa chép phần bôi đen (Ctrl+C).
+    copied: bool,
+}
+
+/// Id cờ "đang kéo chuột bôi đen body" (lưu trong bộ nhớ tạm của egui giữa các khung hình).
+const BODY_DRAG_ID: &str = "body-select-drag";
+
+/// Body response: chỉ dựng chữ cho các dòng đang thấy (`show_rows`). Dựng cả body trong một ô text
+/// tốn ~200 byte mỗi ký tự (body 512 KB → hơn 100 MB heap). Dòng dài đã xuống dòng theo khung
+/// (`ResponseView::rewrap`) nên chỉ cuộn dọc.
+/// Bôi đen tự làm (không dùng chọn chữ của label): vùng chọn lưu theo byte trong `ResponseView`, nên
+/// không mất khi cuộn chuột, kéo thanh trượt hay khi dòng neo đã ra khỏi màn hình; kéo chuột ra
+/// ngoài khung thì tự cuộn. Nháy đúp chọn một từ/giá trị, Shift+bấm nối vùng chọn, Ctrl+C chép.
+/// Bên trái mỗi dòng: số dòng (không nằm trong vùng chọn) và nút thu gọn khối JSON.
 fn response_body(
     ui: &mut Ui,
     area: ScrollArea,
     v: &ResponseView,
     search: &Search,
     p: &Palette,
-) -> (bool, Option<usize>) {
+) -> BodyOut {
     let active = search.open && !search.matches.is_empty();
     let marks: &[(usize, usize)] = if active { &search.matches } else { &[] };
     // Chỗ khớp cần cuộn tới: dòng của nó, cuộn dọc sẵn cho dòng đó vào giữa khung.
@@ -1797,12 +2155,14 @@ fn response_body(
         None => area,
     };
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let digits = v.line_count().max(1).ilog10() as usize + 1;
-    let char_w = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-    let gutter_w = digits as f32 * char_w + 8.0;
-    let mut scrolled = false;
-    let mut toggle = None;
+    let g = BodyGeometry::of(ui, v);
+    let sel = v.selection();
+    let sel_color = ui.visuals().selection.bg_fill;
+    let mut out = BodyOut::default();
     let mut row_marks = Vec::new();
+    // Các dòng đang vẽ: (khung chữ, galley, byte đầu, byte cuối) để đổi vị trí chuột ra byte.
+    let mut hits: Vec<(egui::Rect, std::sync::Arc<egui::Galley>, usize, usize)> = Vec::new();
+    let mut hovered = false;
     ui.scope(|ui| {
         tight_lines(ui, row_h);
         area.show_rows(ui, row_h, v.visible_len(), |ui, range| {
@@ -1823,8 +2183,10 @@ fn response_body(
                     row_marks.push((ms.max(s) - s, me.min(e) - s));
                 }
                 let line = &v.body[s..e];
+                // Phần xuống dòng của một chuỗi dài: tô màu tiếp chuỗi (không tách từ đầu dòng).
+                let json = v.is_json.then(|| v.starts_in_string(i));
                 let mut job =
-                    code_job(ui, line, f32::INFINITY, v.is_json, &row_marks, current, &[]);
+                    code_job_from(ui, line, f32::INFINITY, json, &row_marks, current, &[]);
                 let folded = v.folded_end(i);
                 if let Some(end) = folded {
                     // Khối đã thu gọn: "{ … }  (N dòng)".
@@ -1846,9 +2208,9 @@ fn response_body(
                 }
                 let galley = ui.painter().layout_job(job);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = BodyGeometry::GAP;
                     let (num_rect, _) =
-                        ui.allocate_exact_size(vec2(gutter_w, row_h), Sense::hover());
+                        ui.allocate_exact_size(vec2(g.gutter_w, row_h), Sense::hover());
                     if let Some(n) = v.line_no(i) {
                         ui.painter().text(
                             num_rect.right_center() - vec2(4.0, 0.0),
@@ -1859,7 +2221,7 @@ fn response_body(
                         );
                     }
                     let (fold_rect, fold) =
-                        ui.allocate_exact_size(vec2(row_h * 0.8, row_h), Sense::click());
+                        ui.allocate_exact_size(vec2(g.fold_w, row_h), Sense::click());
                     if v.fold_opener(i).is_some() {
                         fold_arrow(ui, fold_rect, folded.is_some(), fold.hovered(), p);
                         let tip = if folded.is_some() {
@@ -1868,26 +2230,176 @@ fn response_body(
                             "Thu gọn khối"
                         };
                         if fold.on_hover_text(tip).clicked() {
-                            toggle = Some(i);
+                            out.toggle = Some(i);
                         }
                     }
-                    let resp = ui.add(egui::Label::new(galley.clone()).extend());
+                    // Nền bôi đen vẽ trước chữ: giữ chỗ, điền sau khi biết vị trí chữ.
+                    let bg = ui.painter().add(egui::Shape::Noop);
+                    // Cả phần còn lại của dòng nhận chuột (bấm vào khoảng trống cuối dòng cũng được).
+                    let w = ui.available_width().max(galley.size().x);
+                    let (rect, resp) =
+                        ui.allocate_exact_size(vec2(w, row_h), Sense::click_and_drag());
+                    let text_pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+                    if let Some((a, b)) = sel
+                        && a <= e
+                        && b > s
+                        && !(a == e && b > e && e > s)
+                    {
+                        let x = |at: usize| {
+                            let ci = v.body[s..at.clamp(s, e)].chars().count();
+                            galley.pos_from_cursor(CCursor::new(ci)).left()
+                        };
+                        let mut x1 = x(b);
+                        if b > e {
+                            // Vùng chọn chạy qua cuối dòng: tô thêm nửa ký tự cho thấy.
+                            x1 += g.char_w * 0.5;
+                        }
+                        let r = egui::Rect::from_x_y_ranges(
+                            text_pos.x + x(a)..=text_pos.x + x1,
+                            rect.y_range(),
+                        );
+                        ui.painter()
+                            .set(bg, egui::Shape::rect_filled(r, 0.0, sel_color));
+                    }
+                    ui.painter().galley(text_pos, galley.clone(), p.text);
+                    if resp.hovered() {
+                        hovered = true;
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                    }
                     if let Some((row, start)) = target
                         && row == i
                     {
                         let ci = v.body[s..start.max(s)].chars().count();
-                        let rect = galley
+                        let r = galley
                             .pos_from_cursor(CCursor::new(ci))
-                            .translate(resp.rect.min.to_vec2())
+                            .translate(text_pos.to_vec2())
                             .expand(24.0);
-                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                        scrolled = true;
+                        ui.scroll_to_rect(r, Some(egui::Align::Center));
+                        out.scrolled = true;
                     }
+                    hits.push((
+                        egui::Rect::from_min_size(text_pos, vec2(w, row_h)),
+                        galley,
+                        s,
+                        e,
+                    ));
                 });
             }
+            select_in_body(ui, v, &hits, hovered, &mut out);
         });
     });
-    (scrolled, toggle)
+    copy_selection(ui, v, &mut out);
+    out
+}
+
+/// Đổi vị trí chuột ra byte trong body, theo các dòng đang vẽ. Chuột ở trên/dưới mọi dòng thì lấy
+/// đầu dòng đầu / cuối dòng cuối; bên trái chữ (cột số dòng) là đầu dòng.
+fn body_offset_at(
+    v: &ResponseView,
+    hits: &[(egui::Rect, std::sync::Arc<egui::Galley>, usize, usize)],
+    pos: egui::Pos2,
+) -> Option<usize> {
+    let first = hits.first()?;
+    if pos.y < first.0.top() {
+        return Some(first.2);
+    }
+    let (rect, galley, s, e) = hits
+        .iter()
+        .find(|h| pos.y < h.0.bottom() + BODY_LINE_GAP)
+        .unwrap_or_else(|| hits.last().expect("hits không rỗng"));
+    if pos.y > rect.bottom() + BODY_LINE_GAP {
+        return Some(*e);
+    }
+    let ci = galley.cursor_from_pos(pos - rect.min).index;
+    let line = &v.body[*s..*e];
+    let byte = line
+        .char_indices()
+        .nth(ci.into())
+        .map_or(line.len(), |(b, _)| b);
+    Some(s + byte)
+}
+
+/// Xử lý chuột để bôi đen: nhấn đặt neo (Shift: giữ neo cũ), kéo kéo dài vùng chọn (kể cả khi đã
+/// cuộn, hay chuột ra ngoài khung — khi đó tự cuộn theo), thả mà không kéo thì bỏ chọn, nháy đúp
+/// chọn một từ. Gọi trong khung cuộn (để `scroll_with_delta` cuộn đúng khung).
+fn select_in_body(
+    ui: &mut Ui,
+    v: &ResponseView,
+    hits: &[(egui::Rect, std::sync::Arc<egui::Galley>, usize, usize)],
+    hovered: bool,
+    out: &mut BodyOut,
+) {
+    let drag_id = Id::unique(BODY_DRAG_ID);
+    let mut dragging: bool = ui.data(|d| d.get_temp(drag_id)).unwrap_or(false);
+    let (pos, pressed, down, double, shift) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer
+                .button_double_clicked(egui::PointerButton::Primary),
+            i.modifiers.shift,
+        )
+    });
+    let Some(pos) = pos else { return };
+    let at = |p| body_offset_at(v, hits, p);
+    if pressed && hovered {
+        if let Some(o) = at(pos) {
+            let anchor = match v.sel {
+                Some((a, _)) if shift => a,
+                _ => o,
+            };
+            out.sel = Some(Some((anchor, o)));
+            dragging = true;
+            // Bỏ focus ô nhập (URL, tìm…) để Ctrl+C chép phần bôi đen.
+            if let Some(f) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(f));
+            }
+        }
+    } else if dragging && down {
+        if let (Some((a, _)), Some(o)) = (v.sel, at(pos)) {
+            out.sel = Some(Some((a, o)));
+        }
+        // Kéo ra ngoài khung: tự cuộn theo hướng chuột (nhanh hơn khi chuột càng xa).
+        let clip = ui.clip_rect();
+        let dy = if pos.y < clip.top() {
+            (clip.top() - pos.y).min(60.0)
+        } else if pos.y > clip.bottom() {
+            -(pos.y - clip.bottom()).min(60.0)
+        } else {
+            0.0
+        };
+        if dy != 0.0 {
+            ui.scroll_with_delta(vec2(0.0, dy));
+            ui.ctx().request_repaint();
+        }
+    } else if dragging {
+        dragging = false;
+        if double && hovered {
+            if let Some(o) = at(pos) {
+                let (s, e) = crate::state::word_at(&v.body, o);
+                out.sel = Some(Some((s, e)));
+            }
+        } else if v.selection().is_none() {
+            out.sel = Some(None);
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(drag_id, dragging));
+}
+
+/// Ctrl+C khi không có ô nhập nào đang focus: chép phần bôi đen của body.
+fn copy_selection(ui: &Ui, v: &ResponseView, out: &mut BodyOut) {
+    let Some((s, e)) = v.selection() else { return };
+    let wants = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(ev, Event::Copy)
+                || matches!(ev, Event::Key { key: Key::C, pressed: true, modifiers, .. } if modifiers.command)
+        })
+    });
+    if wants && ui.memory(|m| m.focused().is_none()) {
+        ui.ctx().copy_text(v.body[s..e].to_string());
+        out.copied = true;
+    }
 }
 
 /// Khoảng cách dọc giữa hai dòng của body response (px).
@@ -2162,6 +2674,28 @@ pub fn code_job(
     current: usize,
     vars: &[crate::vars::VarSpan],
 ) -> LayoutJob {
+    code_job_from(
+        ui,
+        text,
+        wrap,
+        color_json.then_some(false),
+        marks,
+        current,
+        vars,
+    )
+}
+
+/// Như `code_job`; `json` = Some(đang ở giữa chuỗi) để tô màu JSON, kể cả khi `text` là phần xuống
+/// dòng bắt đầu ở giữa một chuỗi dài (Some(true)).
+fn code_job_from(
+    ui: &Ui,
+    text: &str,
+    wrap: f32,
+    json: Option<bool>,
+    marks: &[(usize, usize)],
+    current: usize,
+    vars: &[crate::vars::VarSpan],
+) -> LayoutJob {
     let p = Palette::of(ui);
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let (hl, hl_current) = if p.text == theme::DARK.text {
@@ -2203,8 +2737,10 @@ pub fn code_job(
             pos = end;
         }
     };
-    if color_json && text.len() <= JSON_COLOR_MAX {
-        crate::json::tokenize(text, |s, e, kind| push(s, e, p.json(kind)));
+    if let Some(in_str) = json
+        && text.len() <= JSON_COLOR_MAX
+    {
+        crate::json::tokenize_from(text, in_str, |s, e, kind| push(s, e, p.json(kind)));
     } else {
         push(0, text.len(), ui.visuals().text_color());
     }
@@ -2967,6 +3503,214 @@ mod tests {
         );
     }
 
+    /// Gửi request nháp và nhận `body` (text/plain hoặc JSON).
+    fn with_body(s: &mut AppState, body: String, ct: &str) {
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", ct)],
+                size_bytes: body.len(),
+                body,
+                elapsed_ms: 1,
+            }),
+        );
+    }
+
+    /// Chữ đã vẽ (kèm khung) trong một khung hình 1200×800, có thể kèm sự kiện.
+    fn body_texts(
+        ctx: &egui::Context,
+        s: &mut AppState,
+        events: Vec<Event>,
+    ) -> (Vec<(String, Rect)>, egui::FullOutput) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, s));
+        fn go(sh: &egui::epaint::Shape, out: &mut Vec<(String, Rect)>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| go(s, out)),
+                egui::epaint::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| go(&c.shape, &mut all));
+        (all, out)
+    }
+
+    fn body_view(s: &AppState) -> &ResponseView {
+        match &s.response {
+            ResponseState::Done(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Task 024: field dài xuống dòng trong khung, không chữ nào tràn ra ngoài cửa sổ; nội dung
+    /// không mất chữ nào.
+    #[test]
+    fn long_field_wraps_inside_response_panel() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let token = "x".repeat(3000);
+        with_body(
+            &mut s,
+            format!("{{\"token\":\"{token}\",\"tên\":\"Hà Nội\"}}"),
+            "application/json",
+        );
+        frame(&ctx, &mut s, vec![]);
+        let (texts, out) = body_texts(&ctx, &mut s, vec![]);
+        out.drop_without_applying_deltas();
+        let v = body_view(&s);
+        assert!(v.wrap_px > 0 && v.wrap_px < 1200, "{}", v.wrap_px);
+        assert!(
+            v.cont.len() >= 3,
+            "dòng token phải xuống dòng: {:?}",
+            v.cont
+        );
+        let xs: Vec<_> = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("xxxx"))
+            .collect();
+        assert!(xs.len() >= 3, "{texts:?}");
+        for (_, r) in &xs {
+            assert!(r.max.x <= 1200.0, "chữ tràn khỏi cửa sổ: {r:?}");
+        }
+        let joined: String = (0..v.rows.len())
+            .map(|i| {
+                let (a, b) = v.row(i);
+                &v.body[a..b]
+            })
+            .collect();
+        assert!(joined.contains(&token));
+    }
+
+    fn mouse(pos: egui::Pos2, pressed: Option<bool>) -> Vec<Event> {
+        let mut ev = vec![Event::PointerMoved(pos)];
+        if let Some(pressed) = pressed {
+            ev.push(Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        ev
+    }
+
+    /// Task 024: kéo chuột bôi đen, cuộn chuột đi xa rồi về, kéo ra ngoài đáy khung (tự cuộn):
+    /// vùng bôi đen vẫn còn và kéo dài đúng; nhấn rồi thả tại chỗ thì bỏ chọn; Ctrl+C chép đúng chữ.
+    #[test]
+    fn selection_survives_scrolling_and_extends_past_panel() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let body: String = (0..400).map(|i| format!("dòng-{i:03}\n")).collect();
+        with_body(&mut s, body, "text/plain");
+        frame(&ctx, &mut s, vec![]);
+        let (texts, out) = body_texts(&ctx, &mut s, vec![]);
+        out.drop_without_applying_deltas();
+        let row = |texts: &[(String, Rect)], t: &str| {
+            texts
+                .iter()
+                .find(|(x, _)| x == t)
+                .unwrap_or_else(|| panic!("không thấy {t}: {texts:?}"))
+                .1
+        };
+        let r1 = row(&texts, "dòng-001");
+        let r4 = row(&texts, "dòng-004");
+
+        // Kéo từ đầu "dòng-001" tới giữa "dòng-004".
+        let start = r1.left_center() + vec2(1.0, 0.0);
+        frame(&ctx, &mut s, mouse(start, None));
+        frame(&ctx, &mut s, mouse(start, Some(true)));
+        frame(&ctx, &mut s, mouse(r4.center(), None));
+        frame(&ctx, &mut s, mouse(r4.center(), Some(false)));
+        let sel = body_view(&s).selection().expect("phải có vùng bôi đen");
+        let text = body_view(&s).body[sel.0..sel.1].to_string();
+        assert!(
+            text.starts_with("dòng-001\n") && text.contains("dòng-003\n"),
+            "{text:?}"
+        );
+
+        // Cuộn xuống xa (dòng neo ra khỏi màn hình) rồi cuộn lại: vẫn bôi đen như cũ.
+        for dy in [-3000.0, 3000.0] {
+            frame(
+                &ctx,
+                &mut s,
+                vec![
+                    Event::PointerMoved(r4.center()),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, dy),
+                        modifiers: Default::default(),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+            );
+            frame(&ctx, &mut s, vec![]);
+            assert_eq!(body_view(&s).selection(), Some(sel), "cuộn {dy}");
+        }
+
+        // Ctrl+C chép đúng phần bôi đen.
+        let (_, out) = body_texts(&ctx, &mut s, vec![Event::Copy]);
+        let copied: Vec<_> = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(copied, [text]);
+
+        // Kéo ra dưới đáy khung (giữ chuột vài khung hình): khung tự cuộn, vùng chọn kéo dài xuống
+        // những dòng lúc đầu chưa thấy. (Cuộn chuột có hiệu ứng trượt: chờ dừng hẳn rồi lấy lại
+        // vị trí các dòng.)
+        for _ in 0..60 {
+            frame(&ctx, &mut s, vec![]);
+        }
+        let (texts, out) = body_texts(&ctx, &mut s, vec![]);
+        out.drop_without_applying_deltas();
+        let shown: Vec<(String, Rect)> = texts
+            .into_iter()
+            .filter(|(t, _)| t.starts_with("dòng-"))
+            .collect();
+        let (first, r) = shown[1].clone();
+        let start = r.left_center() + vec2(1.0, 0.0);
+        frame(&ctx, &mut s, mouse(start, None));
+        frame(&ctx, &mut s, mouse(start, Some(true)));
+        for _ in 0..30 {
+            frame(&ctx, &mut s, mouse(pos2(r.center().x, 790.0), None));
+        }
+        frame(&ctx, &mut s, mouse(pos2(r.center().x, 790.0), Some(false)));
+        let (a, b) = body_view(&s).selection().unwrap();
+        let picked = &body_view(&s).body[a..b];
+        assert!(picked.starts_with(first.as_str()), "{first} {picked:?}");
+        let lines = picked.lines().count();
+        assert!(
+            lines > shown.len() + 5,
+            "phải tự cuộn khi kéo ra ngoài: {lines} dòng, khung thấy {}",
+            shown.len()
+        );
+
+        // Nhấn rồi thả tại chỗ: bỏ bôi đen.
+        frame(&ctx, &mut s, mouse(start, None));
+        frame(&ctx, &mut s, mouse(start, Some(true)));
+        frame(&ctx, &mut s, mouse(start, Some(false)));
+        assert_eq!(body_view(&s).selection(), None);
+    }
+
     #[test]
     fn body_rows_are_as_tall_as_one_text_line() {
         let ctx = egui::Context::default();
@@ -3087,6 +3831,49 @@ mod tests {
             .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
             .expect("có đoạn chứa vị trí");
         (s.format.color, s.format.background)
+    }
+
+    /// Task 025: URL dài xuống dòng trong body JSON: phần xuống dòng vẫn màu chuỗi (như phần đầu).
+    #[test]
+    fn wrapped_string_keeps_string_color() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, false);
+        let mut s = sample();
+        let url = format!("https://img.example.vn/{}c7_640_360.jpg", "a".repeat(400));
+        with_body(
+            &mut s,
+            format!("{{\"coverImage\":\"{url}\",\"n\":null}}"),
+            "application/json",
+        );
+        frame(&ctx, &mut s, vec![]);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, &mut s));
+        let str_color = crate::theme::LIGHT.json(crate::json::Kind::Str);
+        let mut tails = Vec::new();
+        fn go(sh: &egui::epaint::Shape, out: &mut Vec<(String, Color32)>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| go(s, out)),
+                egui::epaint::Shape::Text(t) => {
+                    if let Some(sec) = t.galley.job.sections.first() {
+                        out.push((t.galley.text().to_string(), sec.format.color));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|c| go(&c.shape, &mut tails));
+        out.drop_without_applying_deltas();
+        let wrapped: Vec<_> = tails
+            .iter()
+            .filter(|(t, _)| t.starts_with("aaaa") || t.ends_with("c7_640_360.jpg\","))
+            .collect();
+        assert!(!wrapped.is_empty(), "URL phải xuống dòng: {tails:?}");
+        for (t, c) in wrapped {
+            assert_eq!(*c, str_color, "phần xuống dòng {t:?} mất màu chuỗi");
+        }
     }
 
     #[test]
@@ -3467,6 +4254,155 @@ mod tests {
             1,
             "tên collection một lần, đầu cột trái: {all:?}"
         );
+    }
+
+    /// Chữ đã vẽ trong một khung hình, kèm vị trí (góc trên trái) của từng chữ.
+    fn drawn_texts(ctx: &egui::Context, s: &mut AppState) -> Vec<(String, egui::Pos2)> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, s));
+        fn go(sh: &egui::epaint::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match sh {
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| go(s, out)),
+                egui::epaint::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                _ => {}
+            }
+        }
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|c| go(&c.shape, &mut all));
+        out.drop_without_applying_deltas();
+        all
+    }
+
+    /// Task 023: thanh tab hiện các request đã mở; bấm tab thì chuyển và kết quả cũ còn nguyên;
+    /// bấm × thì đóng tab. Chưa mở request nào thì không có thanh tab.
+    #[test]
+    fn tab_bar_switches_keeps_result_and_closes() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        assert!(
+            !drawn_texts(&ctx, &mut s).iter().any(|(t, _)| t == "×"),
+            "chưa có tab"
+        );
+        let list = s
+            .collection
+            .find_by_path(&["Người dùng", "Danh sách"])
+            .unwrap();
+        let ping = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(list);
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![],
+                body: "xin chào".into(),
+                size_bytes: 9,
+                elapsed_ms: 1,
+            }),
+        );
+        s.select(ping);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.tabs, [list, ping]);
+
+        // Bấm vào tên tab "Danh sách" trên thanh tab (ngay bên trái nút × của nó).
+        let close_list = ctx.read_response(tab_close_id(list)).unwrap().rect;
+        click_at(&ctx, &mut s, close_list.left_center() - vec2(30.0, 0.0));
+        assert_eq!(s.selected, Some(list));
+        let ResponseState::Done(v) = &s.response else {
+            panic!("mất kết quả khi quay lại tab: {:?}", s.response)
+        };
+        assert_eq!(v.body, "xin chào");
+
+        // Bấm × của tab Ping: đóng, tab đang xem không đổi.
+        frame(&ctx, &mut s, vec![]);
+        let close_ping = ctx.read_response(tab_close_id(ping)).unwrap().rect;
+        click_at(&ctx, &mut s, close_ping.center());
+        assert_eq!(s.tabs, [list]);
+        assert_eq!(s.selected, Some(list));
+    }
+
+    /// Task 023 (góp ý): nhiều tab thì không có thanh trượt mà có nút mũi tên ở cuối thanh, nằm trọn
+    /// trong cửa sổ; menu của nó liệt kê mọi tab (bấm để chuyển) và đóng được tất cả tab.
+    #[test]
+    fn tab_menu_arrow_lists_tabs_and_closes_all() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for i in 0..crate::state::MAX_TABS {
+            let id = s
+                .collection
+                .add_request(
+                    None,
+                    format!("Request có tên khá dài số {i}"),
+                    RequestSpec::get(format!("http://h/{i}")),
+                )
+                .unwrap();
+            s.select(id);
+        }
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        let arrow = ctx.read_response(Id::unique(TAB_MENU_ID)).unwrap().rect;
+        assert!(arrow.max.x <= 1200.0 && arrow.min.y < 80.0, "{arrow:?}");
+
+        // Mở menu, chọn tab đầu (đã bị cuộn khỏi tầm nhìn).
+        click_at(&ctx, &mut s, arrow.center());
+        let first = s.tabs[0];
+        let texts = drawn_texts(&ctx, &mut s);
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t.ends_with("Request có tên khá dài số 0"))
+            .expect("menu phải liệt kê tab");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        assert_eq!(s.selected, Some(first));
+
+        // Mở lại menu, đóng tất cả.
+        click_at(&ctx, &mut s, arrow.center());
+        let texts = drawn_texts(&ctx, &mut s);
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t == "Đóng tất cả tab")
+            .expect("thiếu Đóng tất cả tab");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        assert!(s.tabs.is_empty());
+        assert_eq!(s.selected, None);
+        let texts = drawn_texts(&ctx, &mut s);
+        let n = texts
+            .iter()
+            .filter(|(t, _)| t == "Request có tên khá dài số 9")
+            .count();
+        assert_eq!(n, 1, "chỉ còn trong cây, không còn tab: {texts:?}");
+    }
+
+    /// Task 023: gõ vào ô tìm thì cột trái chỉ còn request có URL khớp (kèm URL); bấm để mở.
+    #[test]
+    fn request_filter_lists_matching_urls_and_opens_on_click() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|(t, _)| t == "Người dùng"), "cây thư mục");
+
+        s.request_filter = "H/P".into();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(
+            !texts.iter().any(|(t, _)| t == "Người dùng"),
+            "cây bị thay bằng kết quả: {texts:?}"
+        );
+        let (_, at) = texts
+            .iter()
+            .find(|(t, _)| t == "Ping")
+            .expect("thiếu request khớp");
+        assert!(texts.iter().any(|(t, _)| t == "http://h/p"), "{texts:?}");
+        click_at(&ctx, &mut s, *at + vec2(4.0, 6.0));
+        let ping = s.collection.find_by_path(&["Ping"]).unwrap();
+        assert_eq!(s.selected, Some(ping));
+
+        s.request_filter = "không-có".into();
+        let texts = drawn_texts(&ctx, &mut s);
+        assert!(texts.iter().any(|(t, _)| t.starts_with("Không có request")));
     }
 
     /// Thanh trên cùng gọn: ở cửa sổ hẹp (900 px) các nút vẫn nằm trọn trong cửa sổ và không đè lên

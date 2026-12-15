@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-Tạo PR cho nhánh claude/20261215-comment-json-nut-them (task 026).
+Tạo PR cho nhánh claude/20261215-proxy-tu-dong (task 027).

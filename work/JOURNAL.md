@@ -70,3 +70,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-09 024: merge dev (có 023) vào nhánh, sửa xung đột ROADMAP/JOURNAL/CURRENT (giữ cả hai); verify PASS trên code đã gộp, push lại.
 - 2026-12-09 025 XONG: dòng xuống dòng giữa chuỗi JSON giữ màu chuỗi (str_cont trong wrap_rows, json::tokenize_from); verify PASS, push claude/20261209-mau-chuoi-xuong-dong.
 - 2026-12-15 task 026: Ctrl+/ comment dòng body JSON (core jsonc::strip khi gửi), nút + thanh tab; verify PASS; nhánh claude/20261215-comment-json-nut-them
+- 2026-12-15 027: nhánh claude/20261215-proxy-tu-dong; người dùng chốt 3 điểm; code goes_direct + Proxy::custom, test core/cli/app qua, chuẩn bị verify.
+- 2026-12-15 027 xong: VERIFY PASS, report reports/027-proxy-tu-dong.md, push nhánh claude/20261215-proxy-tu-dong.

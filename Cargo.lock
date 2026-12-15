@@ -2667,6 +2667,8 @@ dependencies = [
 name = "rest_tool_core"
 version = "0.1.0"
 dependencies = [
+ "http",
+ "hyper-util",
  "reqwest",
  "serde",
  "serde_json",

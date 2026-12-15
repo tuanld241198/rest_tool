@@ -253,6 +253,9 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
     }
 }
 
+/// Nhãn ô tick đi thẳng tới host nội bộ trong Cài đặt → Proxy.
+const PROXY_DIRECT_LABEL: &str = "Tự đi thẳng tới host nội bộ";
+
 /// Id của nút bánh răng (Cài đặt) trên thanh trên cùng.
 pub const SETTINGS_BUTTON_ID: &str = "settings_gear";
 
@@ -3177,41 +3180,55 @@ fn settings_dialog(
         ProxyMode::Off => {
             ui.label(RichText::new("Kết nối trực tiếp, bỏ qua mọi proxy.").color(p.weak));
         }
-        ProxyMode::Auto => {
-            ui.label(
-                RichText::new(
-                    "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
-                )
-                .color(p.weak),
-            );
-        }
-        ProxyMode::Custom => {
+        ProxyMode::Auto | ProxyMode::Custom => {
+            let custom = proxy.mode == ProxyMode::Custom;
+            if !custom {
+                ui.label(
+                    RichText::new(
+                        "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
+                    )
+                    .color(p.weak),
+                );
+            }
             egui::Grid::new("proxy_grid")
                 .num_columns(2)
                 .spacing([8.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Địa chỉ");
-                    ui.add(
-                        TextEdit::singleline(&mut proxy.url)
-                            .hint_text("http://127.0.0.1:8080")
-                            .desired_width(360.0),
-                    );
-                    ui.end_row();
+                    if custom {
+                        ui.label("Địa chỉ");
+                        ui.add(
+                            TextEdit::singleline(&mut proxy.url)
+                                .hint_text("http://127.0.0.1:8080")
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+                    }
                     ui.label("Bỏ qua");
                     ui.add(
                         TextEdit::singleline(&mut proxy.bypass)
-                            .hint_text("localhost, 127.0.0.1, .noi-bo.vn")
+                            .hint_text("*.noi-bo.vn, 10.0.0.0/8, <local>")
                             .desired_width(360.0),
                     );
                     ui.end_row();
                 });
+            ui.checkbox(&mut proxy.direct_internal, PROXY_DIRECT_LABEL);
             ui.label(
-                RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+                RichText::new(
+                    "Mỗi request tự quyết theo host: localhost, IP nội bộ (10.x, 172.16–31.x, \
+                     192.168.x, 169.254.x, fc00::/7), tên không có dấu chấm và host khớp \"Bỏ qua\" \
+                     đi thẳng; còn lại qua proxy.",
+                )
+                .color(p.weak),
             );
-            if !proxy.url.trim().is_empty()
-                && let Err(e) = proxy.validate()
-            {
-                ui.label(RichText::new(e).color(p.error));
+            if custom {
+                ui.label(
+                    RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+                );
+                if !proxy.url.trim().is_empty()
+                    && let Err(e) = proxy.validate()
+                {
+                    ui.label(RichText::new(e).color(p.error));
+                }
             }
         }
     }
@@ -4333,6 +4350,76 @@ mod tests {
             frame(&ctx, &mut s, vec![]);
             assert_eq!(s.dialog, Some(Dialog::Settings(d)));
         }
+    }
+
+    /// Vẽ một khung, trả về (chữ, khung) của mọi đoạn chữ đã vẽ.
+    fn frame_texts(
+        ctx: &egui::Context,
+        s: &mut AppState,
+        events: Vec<Event>,
+    ) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, s));
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Task 027: ô "Bỏ qua" và ô tick đi thẳng host nội bộ có ở cả Tự phát hiện lẫn Tuỳ chỉnh;
+    /// bấm ô tick thì bản nháp đổi `direct_internal`.
+    #[test]
+    fn proxy_settings_show_bypass_and_direct_internal_toggle() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for mode in [ProxyMode::Auto, ProxyMode::Custom] {
+            let mut d = s.settings.clone();
+            d.proxy.mode = mode;
+            d.proxy.direct_internal = true;
+            s.dialog = Some(Dialog::Settings(d));
+            frame_texts(&ctx, &mut s, vec![]);
+            let texts = frame_texts(&ctx, &mut s, vec![]);
+            assert!(texts.iter().any(|(t, _)| t == "Bỏ qua"), "{mode:?}");
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t == PROXY_DIRECT_LABEL)
+                .unwrap_or_else(|| panic!("{mode:?}: không thấy ô tick"))
+                .clone();
+            let pos = rect.center();
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_texts(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+            frame_texts(&ctx, &mut s, vec![press(true), press(false)]);
+            let Some(Dialog::Settings(d)) = &s.dialog else {
+                panic!("hộp thoại phải còn mở")
+            };
+            assert!(!d.proxy.direct_internal, "{mode:?}: bấm ô tick phải tắt");
+        }
+        // Chế độ Tắt không có ô tick.
+        let mut d = s.settings.clone();
+        d.proxy.mode = ProxyMode::Off;
+        s.dialog = Some(Dialog::Settings(d));
+        let texts = frame_texts(&ctx, &mut s, vec![]);
+        assert!(!texts.iter().any(|(t, _)| t == PROXY_DIRECT_LABEL));
     }
 
     /// Import/Export/cURL nằm trong Cài đặt: chọn thì Cài đặt nhường chỗ cho hộp thoại tương ứng.

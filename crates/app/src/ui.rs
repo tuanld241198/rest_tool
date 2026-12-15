@@ -1797,6 +1797,8 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
                 ui.painter()
                     .layout_job(code_job(ui, text, wrap, json, &[], 0, &spans))
             };
+            let nav = crate::suggest::before(ui, body_id);
+            let focused_before = ui.memory(|m| m.has_focus(body_id));
             let out = TextEdit::multiline(&mut e.body)
                 .id(body_id)
                 .code_editor()
@@ -1807,10 +1809,14 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
             if let Some(h) = crate::vars::hit_test(ui, &out) {
                 vc.hit = Some(h);
             }
+            // Gợi ý biến khi gõ `{{` (task 028). Bấm chọn trong popup làm ô mất focus trong khung
+            // hình này: đã chèn thì không coi là rời ô.
+            let inserted =
+                crate::suggest::after(ui, body_id, &out, &mut e.body, vars, nav, focused_before);
             let resp = out.response.response;
-            changed |= resp.changed();
+            changed |= resp.changed() || inserted;
             // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
-            if json && ((pasting && resp.changed()) || resp.lost_focus()) {
+            if json && !inserted && ((pasting && resp.changed()) || resp.lost_focus()) {
                 changed |= e.format_body_json();
             }
         });
@@ -3448,6 +3454,106 @@ mod tests {
         s.dialog = None;
         s.response = ResponseState::Failed("hết giờ".into());
         frame(&ctx, &mut s, vec![]);
+    }
+
+    /// Môi trường Dev đang dùng, có vài biến; mở request Ping.
+    fn sample_with_vars() -> AppState {
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        let env = s.collection.environment_mut("Dev").unwrap();
+        env.set("base_url", "http://h");
+        env.set("token", "abc");
+        env.set("user_id", "7");
+        s.use_environment(Some("Dev"));
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s
+    }
+
+    fn has_text(ctx: &egui::Context, s: &mut AppState, t: &str) -> bool {
+        drawn_texts(ctx, s).iter().any(|(x, _)| x == t)
+    }
+
+    /// Task 028: gõ `{{` trong ô URL hiện gợi ý biến, lọc theo từng ký tự gõ; Enter chèn (không gửi
+    /// request), ↓ + Tab chọn dòng khác, Esc đóng và không mở lại cho cùng `{{`.
+    #[test]
+    fn typing_double_brace_in_url_suggests_and_filters_variables() {
+        let ctx = egui::Context::default();
+        let mut s = sample_with_vars();
+        s.editor.url.clear();
+        ctx.memory_mut(|m| m.request_focus(Id::unique(URL_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text("{{".into())]);
+        for name in ["base_url", "token", "user_id"] {
+            assert!(
+                has_text(&ctx, &mut s, name),
+                "chưa gõ tên: hiện mọi biến ({name})"
+            );
+        }
+        frame(&ctx, &mut s, vec![Event::Text("to".into())]);
+        assert!(has_text(&ctx, &mut s, "token"));
+        assert!(!has_text(&ctx, &mut s, "base_url"), "lọc ngay khi gõ");
+        frame(&ctx, &mut s, vec![key(Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(s.editor.url, "{{token}}");
+        assert!(!s.is_sending(), "Enter để chọn biến, không gửi request");
+        assert!(!has_text(&ctx, &mut s, "user_id"), "đã đóng gợi ý");
+
+        // Gõ tiếp `/{{` (chưa gõ tên): ↓ rồi Tab chọn dòng thứ hai.
+        frame(&ctx, &mut s, vec![Event::Text("/{{".into())]);
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        frame(&ctx, &mut s, vec![key(Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(s.editor.url, "{{token}}/{{token}}");
+        assert!(
+            ctx.memory(|m| m.has_focus(Id::unique(URL_ID))),
+            "Tab không chuyển focus"
+        );
+
+        // Không biến nào khớp: không có popup. Esc đóng, gõ tiếp cùng `{{` vẫn đóng.
+        frame(&ctx, &mut s, vec![Event::Text("{{zz".into())]);
+        assert!(!has_text(&ctx, &mut s, "token"));
+        frame(&ctx, &mut s, vec![Event::Text("?{{u".into())]);
+        assert!(has_text(&ctx, &mut s, "user_id"));
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!has_text(&ctx, &mut s, "user_id"));
+        frame(&ctx, &mut s, vec![Event::Text("s".into())]);
+        assert!(!has_text(&ctx, &mut s, "user_id"), "Esc: không mở lại");
+        assert!(s.editor.url.ends_with("?{{us"));
+    }
+
+    /// Task 028: trong body JSON, bấm chuột vào dòng gợi ý thì chèn biến (thay cả phần đã gõ),
+    /// lưu vào request, và ô body vẫn giữ focus.
+    #[test]
+    fn clicking_suggestion_in_body_inserts_variable() {
+        let ctx = egui::Context::default();
+        let mut s = sample_with_vars();
+        s.editor.body_kind = BodyKind::Json;
+        s.editor.body.clear();
+        open_body_tab(&ctx);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text(r#"{"u": "{{ba"#.into())]);
+        let (_, pos) = drawn_texts(&ctx, &mut s)
+            .into_iter()
+            .find(|(t, _)| t == "base_url")
+            .expect("có gợi ý base_url");
+        click_at(&ctx, &mut s, pos + vec2(6.0, 6.0));
+        assert_eq!(s.editor.body, r#"{"u": "{{base_url}}"#);
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.body.as_deref(),
+            Some(s.editor.body.as_str()),
+            "đã lưu"
+        );
+        frame(&ctx, &mut s, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(Id::unique(BODY_ID))));
+        frame(&ctx, &mut s, vec![Event::Text("\"}".into())]);
+        assert_eq!(
+            s.editor.body, r#"{"u": "{{base_url}}"}"#,
+            "gõ tiếp sau biến"
+        );
     }
 
     #[test]

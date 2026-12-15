@@ -10,6 +10,7 @@ mod heapstat;
 mod json;
 mod query;
 mod state;
+mod suggest;
 mod theme;
 mod trim;
 mod ui;

@@ -88,7 +88,7 @@ impl Palette {
             Kind::Str => rgb((21, 128, 61), (158, 206, 106)),
             Kind::Num => rgb((180, 83, 9), (255, 158, 100)),
             Kind::Lit => rgb((124, 58, 237), (187, 154, 247)),
-            Kind::Punct => self.weak,
+            Kind::Punct | Kind::Comment => self.weak,
             Kind::Other => self.text,
         }
     }

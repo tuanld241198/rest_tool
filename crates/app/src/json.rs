@@ -13,6 +13,8 @@ pub enum Kind {
     /// true / false / null
     Lit,
     Punct,
+    /// Comment dòng `//` tới cuối dòng (task 026: Ctrl+/ trong body request).
+    Comment,
     /// Khoảng trắng hoặc ký tự lạ.
     Other,
 }
@@ -95,6 +97,12 @@ pub fn tokenize(text: &str, mut f: impl FnMut(usize, usize, Kind)) {
                 }
                 Kind::Num
             }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+                Kind::Comment
+            }
             b'{' | b'}' | b'[' | b']' | b',' | b':' => {
                 i += 1;
                 Kind::Punct
@@ -115,7 +123,7 @@ pub fn tokenize(text: &str, mut f: impl FnMut(usize, usize, Kind)) {
                 while i < n
                     && !matches!(
                         b[i],
-                        b'"' | b'-' | b'0'..=b'9' | b'{' | b'}' | b'[' | b']' | b',' | b':' | b'a'..=b'z'
+                        b'"' | b'-' | b'0'..=b'9' | b'{' | b'}' | b'[' | b']' | b',' | b':' | b'a'..=b'z' | b'/'
                     )
                 {
                     i += 1;
@@ -125,6 +133,76 @@ pub fn tokenize(text: &str, mut f: impl FnMut(usize, usize, Kind)) {
         };
         f(start, i, kind);
     }
+}
+
+/// Ctrl+/ (task 026): bật/tắt comment `// ` cho các dòng chứa vùng chọn `[a, b]` (chỉ số ký tự, thứ
+/// tự bất kỳ). Mọi dòng có chữ đã comment → bỏ `//` (và một dấu cách sau nó); không thì thêm `// `
+/// ở cột thụt lề nhỏ nhất. Dòng trống không đổi. Vùng chọn kết thúc ở đầu dòng thì không tính dòng đó.
+/// Trả văn bản mới và (a, b) mới (chỉ số ký tự) để giữ vùng chọn trên cùng các dòng.
+pub fn toggle_line_comment(text: &str, a: usize, b: usize) -> (String, usize, usize) {
+    let byte_at = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(i, _)| i);
+    let (ba, bb) = (byte_at(a), byte_at(b));
+    let (s, e) = (ba.min(bb), ba.max(bb));
+    let first = text[..s].rfind('\n').map_or(0, |i| i + 1);
+    let e_line = if e > s && e > first && text.as_bytes()[e - 1] == b'\n' {
+        e - 1
+    } else {
+        e
+    };
+    let last = text[e_line..].find('\n').map_or(text.len(), |i| e_line + i);
+
+    // Các dòng [first, last]: (vị trí đầu dòng, dòng).
+    let mut lines = Vec::new();
+    let mut at = first;
+    for line in text[first..last].split('\n') {
+        lines.push((at, line));
+        at += line.len() + 1;
+    }
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let filled = || lines.iter().filter(|(_, l)| !l.trim().is_empty());
+    let uncomment = filled().count() > 0 && filled().all(|(_, l)| l.trim_start().starts_with("//"));
+    let col = filled().map(|(_, l)| indent(l)).min().unwrap_or(0);
+
+    // Sửa đổi: (vị trí byte trong `text`, số byte bỏ, chuỗi chèn).
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    for &(pos, l) in filled() {
+        if uncomment {
+            let i = indent(l);
+            let drop = if l[i + 2..].starts_with(' ') { 3 } else { 2 };
+            edits.push((pos + i, drop, ""));
+        } else {
+            edits.push((pos + col, 0, "// "));
+        }
+    }
+    let mut out = String::with_capacity(text.len() + edits.len() * 3);
+    let mut at = 0;
+    for &(pos, drop, ins) in &edits {
+        out.push_str(&text[at..pos]);
+        out.push_str(ins);
+        at = pos + drop;
+    }
+    out.push_str(&text[at..]);
+
+    // Đổi vị trí byte cũ → mới. `after`: con trỏ đứng đúng chỗ chèn thì nhảy ra sau phần chèn.
+    let map = |o: usize, after: bool| {
+        let mut n = o as isize;
+        for &(pos, drop, ins) in &edits {
+            if o > pos + drop || (o == pos + drop && (drop > 0 || after)) {
+                n += ins.len() as isize - drop as isize;
+            } else if o > pos {
+                n -= (o - pos) as isize; // trong đoạn bị bỏ: về đầu đoạn
+            }
+        }
+        n as usize
+    };
+    let caret = s == e;
+    let (na, nb) = if ba <= bb {
+        (map(ba, caret), map(bb, true))
+    } else {
+        (map(ba, true), map(bb, caret))
+    };
+    let (ca, cb) = (out[..na].chars().count(), out[..nb].chars().count());
+    (out, ca, cb)
 }
 
 /// `text` có phải JSON hợp lệ không. Không dựng cây dữ liệu nên gần như không tốn RAM.
@@ -215,6 +293,56 @@ mod tests {
         });
         assert_eq!(at, text.len());
         v
+    }
+
+    /// Task 026: Ctrl+/ thêm/bỏ `// ` theo dòng, giữ vùng chọn trên cùng các dòng.
+    #[test]
+    fn toggle_line_comment_adds_and_removes_on_selected_lines() {
+        let t = "{\n  \"a\": 1,\n    \"bé\": 2\n}";
+        // Con trỏ (không chọn) ở giữa dòng 2: chỉ dòng đó, con trỏ dịch theo.
+        let at = t.find("1,").unwrap();
+        let (c, a, b) = toggle_line_comment(t, at, at);
+        assert_eq!(c, "{\n  // \"a\": 1,\n    \"bé\": 2\n}");
+        assert_eq!((a, b), (at + 3, at + 3));
+        // Bấm lần nữa: về như cũ.
+        let (u, a2, _) = toggle_line_comment(&c, a, b);
+        assert_eq!(u, t);
+        assert_eq!(a2, at);
+
+        // Chọn 2 dòng (từ đầu dòng 2 tới hết dòng 3): `// ` ở cột thụt lề nhỏ nhất.
+        let s = t.find("  \"a\"").unwrap();
+        let e = t.chars().count() - 2; // trước "\n}"
+        let (c, a, b) = toggle_line_comment(t, e, s); // chọn ngược chiều cũng được
+        assert_eq!(c, "{\n  // \"a\": 1,\n  //   \"bé\": 2\n}");
+        assert_eq!(a, c.chars().count() - 2, "đầu chọn cuối vẫn ở cuối dòng 3");
+        assert_eq!(b, s, "đầu chọn ở đầu dòng giữ nguyên");
+        assert_eq!(toggle_line_comment(&c, a, b).0, t);
+
+        // Vùng chọn kết thúc ở đầu dòng 3: dòng 3 không bị comment.
+        let s3 = t.find("    \"bé\"").unwrap();
+        assert_eq!(
+            toggle_line_comment(t, s, s3).0,
+            "{\n  // \"a\": 1,\n    \"bé\": 2\n}"
+        );
+
+        // Một dòng đã comment, một dòng chưa: comment cả hai. `//x` (không dấu cách) bỏ đúng `//`.
+        let m = "  //x\n  y";
+        assert_eq!(toggle_line_comment(m, 0, 9).0, "  // //x\n  // y");
+        assert_eq!(toggle_line_comment("//x", 0, 0).0, "x");
+        // Dòng trống giữ nguyên; văn bản rỗng không panic.
+        assert_eq!(toggle_line_comment("a\n\nb", 0, 4).0, "// a\n\n// b");
+        assert_eq!(toggle_line_comment("", 0, 0), (String::new(), 0, 0));
+    }
+
+    #[test]
+    fn tokenize_marks_line_comments() {
+        let k = kinds("{\n  // \"a\": 1,\n  \"b\": 2 // cuối\n}");
+        assert_eq!(k[1], ("// \"a\": 1,".into(), Kind::Comment));
+        assert_eq!(k[2], ("\"b\"".into(), Kind::Key));
+        assert_eq!(k[5], ("// cuối".into(), Kind::Comment));
+        // `//` trong chuỗi không phải comment; một dấu `/` lẻ không làm hỏng việc tách.
+        let k = kinds(r#"{"u": "http://x", "d": 1/2}"#);
+        assert!(k.iter().all(|(_, k)| *k != Kind::Comment));
     }
 
     /// Task 025: phần xuống dòng bắt đầu giữa chuỗi vẫn là chuỗi (hoặc key nếu sau đó là `:`).

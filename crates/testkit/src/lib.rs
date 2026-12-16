@@ -73,6 +73,46 @@ fn router() -> Router {
         .route("/inspect", any(inspect))
         .route("/inspect/{*rest}", any(inspect))
         .route("/json/{kb}", get(big_json))
+        .route("/compressed/{enc}", get(compressed))
+}
+
+/// JSON mẫu mà `/compressed/{enc}` trả về sau khi nén.
+pub const COMPRESSED_JSON: &str = r#"{"ok":true,"tên":"Hà Nội","items":[1,2,3]}"#;
+
+/// `COMPRESSED_JSON` nén theo `enc` kèm `Content-Encoding` tương ứng:
+/// `gzip`, `deflate` (zlib), `rawdeflate` (deflate thô, gửi `Content-Encoding: deflate`),
+/// `br` (byte giả, chỉ để thử kiểu nén chưa hỗ trợ), `bad-gzip` (gzip hỏng).
+async fn compressed(Path(enc): Path<String>) -> impl IntoResponse {
+    use flate2::Compression;
+    use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
+    use std::io::Write;
+    let raw = COMPRESSED_JSON.as_bytes();
+    let (header, body): (&str, Vec<u8>) = match enc.as_str() {
+        "gzip" => {
+            let mut e = GzEncoder::new(Vec::new(), Compression::default());
+            e.write_all(raw).unwrap();
+            ("gzip", e.finish().unwrap())
+        }
+        "deflate" => {
+            let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+            e.write_all(raw).unwrap();
+            ("deflate", e.finish().unwrap())
+        }
+        "rawdeflate" => {
+            let mut e = DeflateEncoder::new(Vec::new(), Compression::default());
+            e.write_all(raw).unwrap();
+            ("deflate", e.finish().unwrap())
+        }
+        "br" => ("br", vec![0x0b, 0x80, 0xff, 0x00]),
+        _ => ("gzip", vec![0x1f, 0x8b, 0x08, 0x00, 1, 2, 3]),
+    };
+    (
+        [
+            ("content-type", "application/json"),
+            ("content-encoding", header),
+        ],
+        body,
+    )
 }
 
 /// Mảng JSON viết liền một dòng, khoảng `kb` KB (đo RAM khi hiển thị response lớn).

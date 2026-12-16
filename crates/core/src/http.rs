@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
+use crate::encoding::{self, Decoded};
 use crate::error::Error;
 use crate::model::{FormField, Header, RequestSpec, ResponseData};
 use crate::prepare::{self, Payload};
@@ -110,17 +111,28 @@ impl HttpClient {
             .iter()
             .map(|(k, v)| Header::new(k.as_str(), String::from_utf8_lossy(v.as_bytes())))
             .collect();
+        let encoding = resp
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| classify(e, spec.timeout_ms))?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
 
+        // Server nén body (thường do request có Accept-Encoding): giải nén để hiện đúng nội dung.
+        // `size_bytes`: kích thước body sau giải nén (không giải nén được thì kích thước bản nén).
+        let wire = bytes.len();
+        let (size_bytes, body) = match encoding::decode(encoding.as_deref(), Vec::from(bytes)) {
+            Decoded::Plain(b) | Decoded::Inflated(b) => (b.len(), into_text(b)),
+            Decoded::Failed(msg) => (wire, msg),
+        };
         Ok(ResponseData {
             status,
             headers,
-            size_bytes: bytes.len(),
-            body: String::from_utf8_lossy(&bytes).into_owned(),
+            size_bytes,
+            body,
             elapsed_ms,
         })
     }
@@ -176,6 +188,11 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// Byte → chuỗi. UTF-8 hợp lệ thì dùng luôn vùng nhớ đó (không sao chép); không thì thay ký tự lỗi.
+fn into_text(b: Vec<u8>) -> String {
+    String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 fn to_header_map(headers: &[Header]) -> Result<HeaderMap, Error> {

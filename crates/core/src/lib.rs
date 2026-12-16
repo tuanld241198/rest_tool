@@ -5,6 +5,7 @@
 
 pub mod collection;
 pub mod curl;
+pub mod encoding;
 pub mod env;
 pub mod error;
 pub mod exchange;

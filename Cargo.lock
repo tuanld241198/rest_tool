@@ -2667,6 +2667,7 @@ dependencies = [
 name = "rest_tool_core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "http",
  "hyper-util",
  "reqwest",
@@ -3219,6 +3220,7 @@ name = "testkit"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "flate2",
  "serde_json",
  "socketioxide",
  "tokio",

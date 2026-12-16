@@ -73,3 +73,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-15 027: nhánh claude/20261215-proxy-tu-dong; người dùng chốt 3 điểm; code goes_direct + Proxy::custom, test core/cli/app qua, chuẩn bị verify.
 - 2026-12-15 027 xong: VERIFY PASS, report reports/027-proxy-tu-dong.md, push nhánh claude/20261215-proxy-tu-dong.
 - 2026-12-15 task 028: gợi ý biến realtime khi gõ {{ (suggest.rs, vars::show, body); verify PASS; nhánh claude/20261215-goi-y-bien
+- 2026-12-16 task 029: giải nén response gzip/deflate trong core (flate2), br/zstd báo rõ; verify PASS; nhánh claude/20261216-giai-nen-gzip

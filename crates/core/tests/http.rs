@@ -124,3 +124,37 @@ async fn invalid_method_and_header_are_rejected() {
         Err(Error::InvalidHeader(_))
     ));
 }
+
+/// Task 029: request có `Accept-Encoding: gzip` (như lệnh curl chép từ app) và server trả body nén:
+/// body hiện ra là JSON đã giải nén, không phải byte nhị phân. Kiểu chưa hỗ trợ / hỏng: lời nhắn rõ.
+#[tokio::test]
+async fn compressed_response_body_is_decoded() {
+    let server = testkit::http_server();
+    let get = |enc: &str| {
+        let mut spec = RequestSpec::get(server.url(&format!("/compressed/{enc}")));
+        spec.headers = vec![Header::new("accept-encoding", "gzip")];
+        spec
+    };
+    for enc in ["gzip", "deflate", "rawdeflate"] {
+        let resp = client().execute(&get(enc)).await.unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, testkit::COMPRESSED_JSON, "{enc}");
+        assert_eq!(resp.size_bytes, testkit::COMPRESSED_JSON.len(), "{enc}");
+        assert!(
+            resp.headers.iter().any(|h| h.name == "content-encoding"),
+            "vẫn hiện header gốc"
+        );
+    }
+    let br = client().execute(&get("br")).await.unwrap();
+    assert!(
+        br.body.contains("\"br\"") && br.body.contains("Accept-Encoding"),
+        "{}",
+        br.body
+    );
+    let bad = client().execute(&get("bad-gzip")).await.unwrap();
+    assert!(
+        bad.body.starts_with("(Không giải nén được body gzip"),
+        "{}",
+        bad.body
+    );
+}

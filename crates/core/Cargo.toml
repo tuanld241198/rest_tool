@@ -16,6 +16,9 @@ tokio = { version = "1.54.1", default-features = false, features = ["io-util", "
 # môi trường/hệ thống của nó cho chế độ Auto khi tự quyết proxy theo host (task 027).
 http = { version = "1.5.0", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
+# Giải nén response gzip/deflate (task 029). GUI đã có sẵn crate này (qua png của eframe);
+# backend Rust thuần, không bật runtime_detection.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 
 [features]
 # Chế độ proxy Auto đọc thêm cấu hình proxy của hệ điều hành (Windows registry, macOS).

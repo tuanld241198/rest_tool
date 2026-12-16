@@ -161,9 +161,9 @@ pub fn show(
     }
     .hint_text(f.hint)
     .desired_width(f.width);
-    if let Some(id) = f.id {
-        te = te.id(id);
-    }
+    // Id cố định trước khi vẽ để gợi ý biến (task 028) lấy phím ↑/↓/Enter trước ô text.
+    let id = f.id.unwrap_or_else(|| ui.next_auto_id());
+    te = te.id(id);
     if let Some(m) = f.margin {
         te = te.margin(m);
     }
@@ -173,11 +173,17 @@ pub fn show(
     if has_vars {
         te = te.layouter(&mut layouter);
     }
+    let nav = crate::suggest::before(ui, id);
+    let focused_before = ui.memory(|m| m.has_focus(id));
     let out = te.show(ui);
     if has_vars && let Some(h) = hit_test(ui, &out) {
         *hit = Some(h);
     }
-    out.response.response
+    let mut response = out.response.response.clone();
+    if crate::suggest::after(ui, id, &out, text, vars, nav, focused_before) {
+        response.mark_changed();
+    }
+    response
 }
 
 /// Ctrl đang giữ và chuột nằm trên một biến của ô này?

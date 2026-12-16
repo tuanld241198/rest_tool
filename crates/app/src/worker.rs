@@ -221,7 +221,10 @@ mod tests {
         assert_eq!(id, 1);
         assert!(r.is_err(), "Off: không qua proxy nên không kết nối được");
 
-        w.set_proxy(ProxySettings::custom(proxy.url("")));
+        // Đích là host nội bộ: tắt tự đi thẳng để request phải qua proxy (task 027).
+        let mut custom = ProxySettings::custom(proxy.url(""));
+        custom.direct_internal = false;
+        w.set_proxy(custom);
         w.submit(2, RequestSpec::get(target));
         let (id, r) = http(&w);
         assert_eq!(id, 2);

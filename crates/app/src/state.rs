@@ -2028,6 +2028,19 @@ impl AppState {
         }
     }
 
+    /// Nút + trên thanh tab (task 026): request GET trống ở gốc collection, tên "Request mới" (thêm số
+    /// nếu trùng tên ở gốc), mở trong tab mới.
+    pub fn new_tab_request(&mut self) {
+        let taken = |name: &str| self.collection.items.iter().any(|i| i.name() == name);
+        let mut name = "Request mới".to_string();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("Request mới {n}");
+            n += 1;
+        }
+        self.new_request(None, name);
+    }
+
     pub fn rename(&mut self, id: ItemId, name: String) {
         if report(&mut self.status, self.collection.rename(id, name.clone())).is_some() {
             self.dirty = true;

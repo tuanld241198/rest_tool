@@ -12,6 +12,10 @@ serde_json = { version = "1.0.154", features = ["raw_value"] }
 thiserror = "2.0.21"
 # Đã có trong cây phụ thuộc qua reqwest/hyper; chỉ bật thêm phần cần cho WebSocket/Socket.IO.
 tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "sync", "time"] }
+# Đã có trong cây phụ thuộc qua reqwest (cùng phiên bản, cùng feature): dùng bộ đọc proxy
+# môi trường/hệ thống của nó cho chế độ Auto khi tự quyết proxy theo host (task 027).
+http = { version = "1.5.0", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy"] }
 
 [features]
 # Chế độ proxy Auto đọc thêm cấu hình proxy của hệ điều hành (Windows registry, macOS).

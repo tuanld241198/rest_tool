@@ -9,6 +9,7 @@ pub mod env;
 pub mod error;
 pub mod exchange;
 pub mod http;
+pub mod jsonc;
 pub mod model;
 pub mod prepare;
 pub mod proxy;

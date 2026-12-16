@@ -194,16 +194,15 @@ pub fn draw(ui: &mut Ui, s: &mut AppState) {
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| sidebar(ui, s));
-    // Thanh tab nằm trên cả editor lẫn response (bên phải cột trái). Chưa mở tab nào thì không vẽ.
-    if !s.tabs.is_empty() {
-        egui::Panel::top("tabs")
-            .frame(
-                Frame::new()
-                    .fill(p.sidebar_bg)
-                    .inner_margin(Margin::symmetric(8, 4)),
-            )
-            .show(ui, |ui| tab_bar(ui, s));
-    }
+    // Thanh tab nằm trên cả editor lẫn response (bên phải cột trái). Luôn vẽ (task 026): chưa có tab
+    // nào thì vẫn có nút + để tạo request mới.
+    egui::Panel::top("tabs")
+        .frame(
+            Frame::new()
+                .fill(p.sidebar_bg)
+                .inner_margin(Margin::symmetric(8, 4)),
+        )
+        .show(ui, |ui| tab_bar(ui, s));
     // min_size: nếu không, panel co theo nội dung khung hình đầu (lúc chưa có response) và giữ luôn.
     egui::Panel::bottom("response")
         .resizable(true)
@@ -253,6 +252,9 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
         ui.memory_mut(|m| m.request_focus(Id::unique(SEARCH_ID)));
     }
 }
+
+/// Nhãn ô tick đi thẳng tới host nội bộ trong Cài đặt → Proxy.
+const PROXY_DIRECT_LABEL: &str = "Tự đi thẳng tới host nội bộ";
 
 /// Id của nút bánh răng (Cài đặt) trên thanh trên cùng.
 pub const SETTINGS_BUTTON_ID: &str = "settings_gear";
@@ -655,10 +657,30 @@ enum TabAction {
     Close(ItemId),
     /// Đóng mọi tab trừ tab này (None = đóng tất cả).
     CloseOthers(Option<ItemId>),
+    /// Nút +: tạo request mới và mở nó.
+    New,
 }
 
 /// Id nút mũi tên (danh sách tab, đóng tất cả) ở cuối thanh tab.
 pub const TAB_MENU_ID: &str = "tab-menu";
+/// Id nút + (thêm request mới) cạnh thanh tab.
+pub const TAB_ADD_ID: &str = "tab-add";
+
+/// Nút + tự vẽ (hai nét), cùng cỡ với nút mũi tên.
+fn tab_add_button(ui: &mut Ui) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    let resp = ui.interact(rect, Id::unique(TAB_ADD_ID), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 4.0, p.row_hover);
+    }
+    let c = rect.center();
+    let color = if resp.hovered() { p.accent } else { p.text };
+    painter.rect_filled(egui::Rect::from_center_size(c, vec2(11.0, 1.6)), 0.0, color);
+    painter.rect_filled(egui::Rect::from_center_size(c, vec2(1.6, 11.0)), 0.0, color);
+    resp
+}
 
 /// Thanh ngang các request đang mở: bấm để chuyển, × (hoặc chuột giữa) để đóng, chuột phải để đóng
 /// tab khác/tất cả. Không có thanh trượt: tab nhiều quá thì cuộn bằng con lăn, hoặc mở nút mũi tên
@@ -698,6 +720,12 @@ fn tab_bar(ui: &mut Ui, s: &mut AppState) {
                 ui.close();
             }
         });
+        if tab_add_button(ui)
+            .on_hover_text("Thêm request mới (ở gốc collection)")
+            .clicked()
+        {
+            action = Some(TabAction::New);
+        }
         ui.add_space(4.0);
         ScrollArea::horizontal()
             .id_salt("tab-bar")
@@ -741,6 +769,12 @@ fn tab_bar(ui: &mut Ui, s: &mut AppState) {
     match action {
         Some(TabAction::Select(id)) => s.select(id),
         Some(TabAction::Close(id)) => s.close_tab(id),
+        Some(TabAction::New) => {
+            s.new_tab_request();
+            // Focus ô URL ở khung hình sau: khung này nhả chuột (ô URL sẽ coi là bấm ra ngoài).
+            ui.data_mut(|d| d.insert_temp(Id::unique(FOCUS_URL_ID), true));
+            ui.ctx().request_repaint();
+        }
         Some(TabAction::CloseOthers(keep)) => {
             if let Some(id) = keep {
                 s.select(id);
@@ -1029,6 +1063,8 @@ enum EditorTab {
 }
 
 const URL_ID: &str = "url-input";
+/// Cờ tạm: focus ô URL ở khung hình kế tiếp (sau khi bấm nút +).
+const FOCUS_URL_ID: &str = "focus-url-next";
 const SIO_TAB_ID: &str = "editor-tab-sio";
 
 fn editor(ui: &mut Ui, s: &mut AppState) {
@@ -1049,6 +1085,16 @@ fn editor(ui: &mut Ui, s: &mut AppState) {
 
     // Dán lệnh curl vào ô URL: chặn sự kiện dán trước khi ô text nhận nó.
     let url_id = Id::unique(URL_ID);
+    // Vừa bấm + trên thanh tab: focus ô URL khi chuột đã nhả xong.
+    let focus_flag = Id::unique(FOCUS_URL_ID);
+    if ui.data(|d| d.get_temp::<bool>(focus_flag).is_some()) {
+        if ui.input(|i| i.pointer.any_released() || i.pointer.any_down()) {
+            ui.ctx().request_repaint();
+        } else {
+            ui.data_mut(|d| d.remove::<bool>(focus_flag));
+            ui.memory_mut(|m| m.request_focus(url_id));
+        }
+    }
     if ui.memory(|m| m.has_focus(url_id)) {
         let pasted = ui.input_mut(|i| {
             let mut found = None;
@@ -1706,19 +1752,37 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
     let body_id = Id::unique(BODY_ID);
     if json {
         ui.horizontal(|ui| {
-            let can_format = crate::json::is_valid(&e.body);
+            // Có dòng comment `//`: không tự định dạng (sẽ mất comment); hợp lệ xét trên bản gửi đi.
+            let commented = rest_tool_core::jsonc::has_comments(&e.body);
+            let can_format = !commented && crate::json::is_valid(&e.body);
             if ui
                 .add_enabled(can_format, egui::Button::new("Định dạng JSON"))
                 .on_hover_text("Tự động khi dán JSON hoặc khi rời ô body")
+                .on_disabled_hover_text("Không định dạng khi body có dòng comment //")
                 .clicked()
                 && e.format_body_json()
             {
                 changed = true;
             }
-            if !can_format && !e.body.trim().is_empty() {
+            let valid = can_format
+                || (commented && crate::json::is_valid(&rest_tool_core::jsonc::strip(&e.body)));
+            if !valid && !e.body.trim().is_empty() {
                 ui.label(RichText::new("JSON chưa hợp lệ").color(p.warn).small());
+            } else if commented {
+                ui.label(
+                    RichText::new("Dòng // không được gửi (Ctrl+/ để bật/tắt)")
+                        .color(p.weak)
+                        .small(),
+                );
             }
         });
+        // Ctrl+/: comment / bỏ comment các dòng đang chọn (chặn trước khi ô text nhận phím).
+        if ui.memory(|m| m.has_focus(body_id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Slash))
+        {
+            toggle_body_comment(ui.ctx(), body_id, &mut e.body);
+            changed = true;
+        }
     }
     // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
     let pasting = ui.memory(|m| m.has_focus(body_id))
@@ -1733,6 +1797,8 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
                 ui.painter()
                     .layout_job(code_job(ui, text, wrap, json, &[], 0, &spans))
             };
+            let nav = crate::suggest::before(ui, body_id);
+            let focused_before = ui.memory(|m| m.has_focus(body_id));
             let out = TextEdit::multiline(&mut e.body)
                 .id(body_id)
                 .code_editor()
@@ -1743,14 +1809,33 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
             if let Some(h) = crate::vars::hit_test(ui, &out) {
                 vc.hit = Some(h);
             }
+            // Gợi ý biến khi gõ `{{` (task 028). Bấm chọn trong popup làm ô mất focus trong khung
+            // hình này: đã chèn thì không coi là rời ô.
+            let inserted =
+                crate::suggest::after(ui, body_id, &out, &mut e.body, vars, nav, focused_before);
             let resp = out.response.response;
-            changed |= resp.changed();
+            changed |= resp.changed() || inserted;
             // Không định dạng khi đang gõ (con trỏ sẽ nhảy): chỉ khi dán hoặc rời ô.
-            if json && ((pasting && resp.changed()) || resp.lost_focus()) {
+            if json && !inserted && ((pasting && resp.changed()) || resp.lost_focus()) {
                 changed |= e.format_body_json();
             }
         });
     changed
+}
+
+/// Bật/tắt comment `// ` cho các dòng chứa vùng chọn của ô text `id`, giữ vùng chọn trên các dòng đó.
+fn toggle_body_comment(ctx: &egui::Context, id: Id, body: &mut String) {
+    let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let r = st.cursor.char_range().unwrap_or_default();
+    let (text, a, b) =
+        crate::json::toggle_line_comment(body, r.primary.index.0, r.secondary.index.0);
+    *body = text;
+    st.cursor.set_char_range(Some(egui::text::CCursorRange {
+        primary: CCursor::new(a),
+        secondary: CCursor::new(b),
+        h_pos: None,
+    }));
+    st.store(ctx, id);
 }
 
 /// Bảng dòng form-urlencoded / multipart. Multipart: mỗi dòng chọn Text hoặc File (đường dẫn).
@@ -3101,41 +3186,55 @@ fn settings_dialog(
         ProxyMode::Off => {
             ui.label(RichText::new("Kết nối trực tiếp, bỏ qua mọi proxy.").color(p.weak));
         }
-        ProxyMode::Auto => {
-            ui.label(
-                RichText::new(
-                    "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
-                )
-                .color(p.weak),
-            );
-        }
-        ProxyMode::Custom => {
+        ProxyMode::Auto | ProxyMode::Custom => {
+            let custom = proxy.mode == ProxyMode::Custom;
+            if !custom {
+                ui.label(
+                    RichText::new(
+                        "Dùng proxy của hệ thống và biến môi trường HTTP_PROXY / HTTPS_PROXY / NO_PROXY.",
+                    )
+                    .color(p.weak),
+                );
+            }
             egui::Grid::new("proxy_grid")
                 .num_columns(2)
                 .spacing([8.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("Địa chỉ");
-                    ui.add(
-                        TextEdit::singleline(&mut proxy.url)
-                            .hint_text("http://127.0.0.1:8080")
-                            .desired_width(360.0),
-                    );
-                    ui.end_row();
+                    if custom {
+                        ui.label("Địa chỉ");
+                        ui.add(
+                            TextEdit::singleline(&mut proxy.url)
+                                .hint_text("http://127.0.0.1:8080")
+                                .desired_width(360.0),
+                        );
+                        ui.end_row();
+                    }
                     ui.label("Bỏ qua");
                     ui.add(
                         TextEdit::singleline(&mut proxy.bypass)
-                            .hint_text("localhost, 127.0.0.1, .noi-bo.vn")
+                            .hint_text("*.noi-bo.vn, 10.0.0.0/8, <local>")
                             .desired_width(360.0),
                     );
                     ui.end_row();
                 });
+            ui.checkbox(&mut proxy.direct_internal, PROXY_DIRECT_LABEL);
             ui.label(
-                RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+                RichText::new(
+                    "Mỗi request tự quyết theo host: localhost, IP nội bộ (10.x, 172.16–31.x, \
+                     192.168.x, 169.254.x, fc00::/7), tên không có dấu chấm và host khớp \"Bỏ qua\" \
+                     đi thẳng; còn lại qua proxy.",
+                )
+                .color(p.weak),
             );
-            if !proxy.url.trim().is_empty()
-                && let Err(e) = proxy.validate()
-            {
-                ui.label(RichText::new(e).color(p.error));
+            if custom {
+                ui.label(
+                    RichText::new("Có thể kèm tài khoản: http://user:pass@host:port").color(p.weak),
+                );
+                if !proxy.url.trim().is_empty()
+                    && let Err(e) = proxy.validate()
+                {
+                    ui.label(RichText::new(e).color(p.error));
+                }
             }
         }
     }
@@ -3355,6 +3454,106 @@ mod tests {
         s.dialog = None;
         s.response = ResponseState::Failed("hết giờ".into());
         frame(&ctx, &mut s, vec![]);
+    }
+
+    /// Môi trường Dev đang dùng, có vài biến; mở request Ping.
+    fn sample_with_vars() -> AppState {
+        let mut s = sample();
+        s.collection.add_environment("Dev").unwrap();
+        let env = s.collection.environment_mut("Dev").unwrap();
+        env.set("base_url", "http://h");
+        env.set("token", "abc");
+        env.set("user_id", "7");
+        s.use_environment(Some("Dev"));
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s
+    }
+
+    fn has_text(ctx: &egui::Context, s: &mut AppState, t: &str) -> bool {
+        drawn_texts(ctx, s).iter().any(|(x, _)| x == t)
+    }
+
+    /// Task 028: gõ `{{` trong ô URL hiện gợi ý biến, lọc theo từng ký tự gõ; Enter chèn (không gửi
+    /// request), ↓ + Tab chọn dòng khác, Esc đóng và không mở lại cho cùng `{{`.
+    #[test]
+    fn typing_double_brace_in_url_suggests_and_filters_variables() {
+        let ctx = egui::Context::default();
+        let mut s = sample_with_vars();
+        s.editor.url.clear();
+        ctx.memory_mut(|m| m.request_focus(Id::unique(URL_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text("{{".into())]);
+        for name in ["base_url", "token", "user_id"] {
+            assert!(
+                has_text(&ctx, &mut s, name),
+                "chưa gõ tên: hiện mọi biến ({name})"
+            );
+        }
+        frame(&ctx, &mut s, vec![Event::Text("to".into())]);
+        assert!(has_text(&ctx, &mut s, "token"));
+        assert!(!has_text(&ctx, &mut s, "base_url"), "lọc ngay khi gõ");
+        frame(&ctx, &mut s, vec![key(Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(s.editor.url, "{{token}}");
+        assert!(!s.is_sending(), "Enter để chọn biến, không gửi request");
+        assert!(!has_text(&ctx, &mut s, "user_id"), "đã đóng gợi ý");
+
+        // Gõ tiếp `/{{` (chưa gõ tên): ↓ rồi Tab chọn dòng thứ hai.
+        frame(&ctx, &mut s, vec![Event::Text("/{{".into())]);
+        frame(
+            &ctx,
+            &mut s,
+            vec![key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        frame(&ctx, &mut s, vec![key(Key::Tab, egui::Modifiers::NONE)]);
+        assert_eq!(s.editor.url, "{{token}}/{{token}}");
+        assert!(
+            ctx.memory(|m| m.has_focus(Id::unique(URL_ID))),
+            "Tab không chuyển focus"
+        );
+
+        // Không biến nào khớp: không có popup. Esc đóng, gõ tiếp cùng `{{` vẫn đóng.
+        frame(&ctx, &mut s, vec![Event::Text("{{zz".into())]);
+        assert!(!has_text(&ctx, &mut s, "token"));
+        frame(&ctx, &mut s, vec![Event::Text("?{{u".into())]);
+        assert!(has_text(&ctx, &mut s, "user_id"));
+        frame(&ctx, &mut s, vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        assert!(!has_text(&ctx, &mut s, "user_id"));
+        frame(&ctx, &mut s, vec![Event::Text("s".into())]);
+        assert!(!has_text(&ctx, &mut s, "user_id"), "Esc: không mở lại");
+        assert!(s.editor.url.ends_with("?{{us"));
+    }
+
+    /// Task 028: trong body JSON, bấm chuột vào dòng gợi ý thì chèn biến (thay cả phần đã gõ),
+    /// lưu vào request, và ô body vẫn giữ focus.
+    #[test]
+    fn clicking_suggestion_in_body_inserts_variable() {
+        let ctx = egui::Context::default();
+        let mut s = sample_with_vars();
+        s.editor.body_kind = BodyKind::Json;
+        s.editor.body.clear();
+        open_body_tab(&ctx);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text(r#"{"u": "{{ba"#.into())]);
+        let (_, pos) = drawn_texts(&ctx, &mut s)
+            .into_iter()
+            .find(|(t, _)| t == "base_url")
+            .expect("có gợi ý base_url");
+        click_at(&ctx, &mut s, pos + vec2(6.0, 6.0));
+        assert_eq!(s.editor.body, r#"{"u": "{{base_url}}"#);
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        assert_eq!(
+            s.collection.request(id).unwrap().spec.body.as_deref(),
+            Some(s.editor.body.as_str()),
+            "đã lưu"
+        );
+        frame(&ctx, &mut s, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(Id::unique(BODY_ID))));
+        frame(&ctx, &mut s, vec![Event::Text("\"}".into())]);
+        assert_eq!(
+            s.editor.body, r#"{"u": "{{base_url}}"}"#,
+            "gõ tiếp sau biến"
+        );
     }
 
     #[test]
@@ -4011,6 +4210,79 @@ mod tests {
         assert_eq!(s.editor.body, "{\n  \"x\": 1\n}", "rời ô thì định dạng");
     }
 
+    /// Task 026: Ctrl+/ trong body JSON comment dòng đang có con trỏ (lưu vào collection, còn comment),
+    /// bản gửi đi không có dòng đó; bấm lần nữa thì bỏ comment.
+    #[test]
+    fn ctrl_slash_toggles_line_comment_in_json_body() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.body_kind = BodyKind::Json;
+        let body = "{\n  \"a\": 1,\n  \"b\": 2\n}";
+        s.editor.body = body.into();
+        open_body_tab(&ctx);
+        ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+        frame(&ctx, &mut s, vec![]);
+        // Đặt con trỏ ở dòng "b".
+        let at = body.find("\"b\"").unwrap();
+        let mut st = egui::text_edit::TextEditState::load(&ctx, Id::unique(BODY_ID)).unwrap();
+        st.cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(CCursor::new(at))));
+        st.store(&ctx, Id::unique(BODY_ID));
+
+        let ctrl_slash = || vec![key(Key::Slash, egui::Modifiers::COMMAND)];
+        frame(&ctx, &mut s, ctrl_slash());
+        let commented = "{\n  \"a\": 1,\n  // \"b\": 2\n}";
+        assert_eq!(s.editor.body, commented);
+        let spec = &s.collection.request(id).unwrap().spec;
+        assert_eq!(spec.body.as_deref(), Some(commented), "lưu cả comment");
+        assert_eq!(
+            rest_tool_core::prepare::payload(spec),
+            rest_tool_core::prepare::Payload::Raw("{\n  \"a\": 1\n  \n}".into()),
+            "gửi đi không có dòng comment, không thừa dấu phẩy"
+        );
+        // Rời ô: không tự định dạng (sẽ làm mất comment).
+        ctx.memory_mut(|m| m.surrender_focus(Id::unique(BODY_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        assert_eq!(s.editor.body, commented);
+
+        // Quay lại ô, con trỏ vẫn ở dòng "b": bấm lần nữa bỏ comment.
+        ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, ctrl_slash());
+        assert_eq!(s.editor.body, body);
+    }
+
+    /// Task 026: nút + trên thanh tab tạo request mới ở gốc (tên không trùng), mở tab, focus ô URL.
+    /// Chưa mở tab nào thì thanh tab vẫn có nút +.
+    #[test]
+    fn plus_button_on_tab_bar_adds_and_opens_request() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        assert!(s.tabs.is_empty());
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![]);
+        let plus = ctx.read_response(Id::unique(TAB_ADD_ID)).unwrap().rect;
+        click_at(&ctx, &mut s, plus.center());
+        let first = s.collection.find_by_path(&["Request mới"]).unwrap();
+        assert_eq!(s.selected, Some(first));
+        assert_eq!(s.tabs, [first]);
+        assert!(s.dirty);
+        frame(&ctx, &mut s, vec![]);
+        assert!(
+            ctx.memory(|m| m.has_focus(Id::unique(URL_ID))),
+            "gõ URL ngay"
+        );
+
+        let plus = ctx.read_response(Id::unique(TAB_ADD_ID)).unwrap().rect;
+        click_at(&ctx, &mut s, plus.center());
+        let second = s.collection.find_by_path(&["Request mới 2"]).unwrap();
+        assert_eq!(s.tabs, [first, second]);
+        assert_eq!(s.selected, Some(second));
+    }
+
     fn open_tab(ctx: &egui::Context, tab: EditorTab) {
         ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), tab));
     }
@@ -4184,6 +4456,76 @@ mod tests {
             frame(&ctx, &mut s, vec![]);
             assert_eq!(s.dialog, Some(Dialog::Settings(d)));
         }
+    }
+
+    /// Vẽ một khung, trả về (chữ, khung) của mọi đoạn chữ đã vẽ.
+    fn frame_texts(
+        ctx: &egui::Context,
+        s: &mut AppState,
+        events: Vec<Event>,
+    ) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| draw(ui, s));
+        let mut texts = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Task 027: ô "Bỏ qua" và ô tick đi thẳng host nội bộ có ở cả Tự phát hiện lẫn Tuỳ chỉnh;
+    /// bấm ô tick thì bản nháp đổi `direct_internal`.
+    #[test]
+    fn proxy_settings_show_bypass_and_direct_internal_toggle() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        for mode in [ProxyMode::Auto, ProxyMode::Custom] {
+            let mut d = s.settings.clone();
+            d.proxy.mode = mode;
+            d.proxy.direct_internal = true;
+            s.dialog = Some(Dialog::Settings(d));
+            frame_texts(&ctx, &mut s, vec![]);
+            let texts = frame_texts(&ctx, &mut s, vec![]);
+            assert!(texts.iter().any(|(t, _)| t == "Bỏ qua"), "{mode:?}");
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t == PROXY_DIRECT_LABEL)
+                .unwrap_or_else(|| panic!("{mode:?}: không thấy ô tick"))
+                .clone();
+            let pos = rect.center();
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_texts(&ctx, &mut s, vec![Event::PointerMoved(pos)]);
+            frame_texts(&ctx, &mut s, vec![press(true), press(false)]);
+            let Some(Dialog::Settings(d)) = &s.dialog else {
+                panic!("hộp thoại phải còn mở")
+            };
+            assert!(!d.proxy.direct_internal, "{mode:?}: bấm ô tick phải tắt");
+        }
+        // Chế độ Tắt không có ô tick.
+        let mut d = s.settings.clone();
+        d.proxy.mode = ProxyMode::Off;
+        s.dialog = Some(Dialog::Settings(d));
+        let texts = frame_texts(&ctx, &mut s, vec![]);
+        assert!(!texts.iter().any(|(t, _)| t == PROXY_DIRECT_LABEL));
     }
 
     /// Import/Export/cURL nằm trong Cài đặt: chọn thì Cài đặt nhường chỗ cho hộp thoại tương ứng.

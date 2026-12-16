@@ -56,7 +56,7 @@ pub fn effective_kind(spec: &RequestSpec) -> BodyKind {
 
 fn looks_like_json(body: &str) -> bool {
     matches!(body.trim_start().as_bytes().first(), Some(b'{' | b'['))
-        && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok()
+        && serde_json::from_str::<serde::de::IgnoredAny>(&crate::jsonc::strip(body)).is_ok()
 }
 
 /// Content-Type tự động theo kiểu body. Multipart trả `None`: thư viện HTTP tự đặt kèm `boundary`.
@@ -118,7 +118,12 @@ pub fn payload(spec: &RequestSpec) -> Payload {
     };
     match effective_kind(spec) {
         BodyKind::None => Payload::None,
-        BodyKind::Text | BodyKind::Json | BodyKind::Xml => match &spec.body {
+        // JSON: bỏ comment `//` (Ctrl+/ trong giao diện) trước khi gửi.
+        BodyKind::Json => match &spec.body {
+            Some(b) => Payload::Raw(crate::jsonc::strip(b).into_owned()),
+            None => Payload::None,
+        },
+        BodyKind::Text | BodyKind::Xml => match &spec.body {
             Some(b) => Payload::Raw(b.clone()),
             None => Payload::None,
         },
@@ -264,5 +269,23 @@ mod tests {
             None,
             "multipart để thư viện HTTP tự đặt kèm boundary"
         );
+    }
+
+    /// Task 026: body JSON có dòng comment `//` (Ctrl+/) gửi đi không còn comment, vẫn là JSON.
+    #[test]
+    fn json_comments_are_removed_before_sending() {
+        let body = "{\n  \"a\": 1,\n  // \"b\": 2\n}";
+        let mut s = spec(&[], Some(body));
+        assert_eq!(
+            effective_kind(&s),
+            BodyKind::Json,
+            "nhận diện cả khi có comment"
+        );
+        assert_eq!(payload(&s), Payload::Raw("{\n  \"a\": 1\n  \n}".into()));
+        s.body_kind = Some(BodyKind::Json);
+        assert_eq!(payload(&s), Payload::Raw("{\n  \"a\": 1\n  \n}".into()));
+        // Kiểu Text gửi nguyên văn.
+        s.body_kind = Some(BodyKind::Text);
+        assert_eq!(payload(&s), Payload::Raw(body.into()));
     }
 }

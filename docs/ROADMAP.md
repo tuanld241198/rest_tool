@@ -27,6 +27,9 @@
 | 023 | [Giữ kết quả khi đổi request, thanh tab, tìm theo URL](tasks/023-tab-ket-qua-tim-kiem.md) | Xong trên nhánh — [report](../reports/023-tab-ket-qua-tim-kiem.md) |
 | 024 | [Response body: xuống dòng field dài, giữ bôi đen khi cuộn](tasks/024-response-xuong-dong-boi-den.md) | Xong trên nhánh — [report](../reports/024-response-xuong-dong-boi-den.md) |
 | 025 | [Phần xuống dòng giữa chuỗi JSON mất màu](tasks/025-mau-chuoi-xuong-dong.md) | Xong trên nhánh — [report](../reports/025-mau-chuoi-xuong-dong.md) |
+| 026 | [Comment dòng body JSON (Ctrl+/), nút + trên thanh tab](tasks/026-comment-json-nut-them.md) | Xong trên nhánh — [report](../reports/026-comment-json-nut-them.md) |
+| 027 | [Proxy tự quyết định theo host của request](tasks/027-proxy-tu-dong.md) | Xong trên nhánh — [report](../reports/027-proxy-tu-dong.md) |
+| 028 | [Gợi ý biến môi trường khi gõ](tasks/028-goi-y-bien.md) | Xong trên nhánh — [report](../reports/028-goi-y-bien.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

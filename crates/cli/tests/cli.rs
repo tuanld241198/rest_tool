@@ -403,3 +403,45 @@ fn rt_status(args: &[&str]) -> (bool, String) {
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
 }
+
+/// Chế độ Tự phát hiện (mặc định của `rt`) đọc `HTTP_PROXY` nhưng vẫn tự quyết theo host:
+/// host công khai qua proxy (mock server), host nội bộ đi thẳng (task 027).
+#[test]
+fn auto_proxy_from_env_decides_by_host() {
+    let proxy = testkit::http_server();
+    let run = |url: &str| -> (bool, Value) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rt"));
+        for k in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "REQUEST_METHOD",
+        ] {
+            cmd.env_remove(k);
+        }
+        let out = cmd
+            .env("HTTP_PROXY", proxy.url(""))
+            .args(["send", url])
+            .output()
+            .expect("chạy rt");
+        let stdout = String::from_utf8(out.stdout).expect("stdout là UTF-8");
+        (out.status.success(), serde_json::from_str(&stdout).unwrap())
+    };
+    let public = "http://api.example.invalid/inspect";
+    let (ok, v) = run(public);
+    assert!(ok, "{v}");
+    let echoed: Value = serde_json::from_str(v["body"].as_str().unwrap()).unwrap();
+    assert_eq!(echoed["uri"], public);
+
+    let (ok, v) = run("http://127.0.0.1:1/inspect");
+    assert!(
+        !ok,
+        "host nội bộ phải đi thẳng (cổng 1 đóng), không qua proxy: {v}"
+    );
+    assert!(v["error"].is_string(), "{v}");
+}

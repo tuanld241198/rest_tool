@@ -50,17 +50,33 @@ impl HttpClient {
     pub fn with_proxy(proxy: &ProxySettings) -> Result<Self, Error> {
         let mut builder =
             reqwest::Client::builder().user_agent(format!("rest_tool/{}", crate::VERSION));
+        // `Proxy::custom` được gọi cho mỗi request (HTTP và cả handshake WebSocket/Socket.IO):
+        // host đi thẳng → `None`, còn lại → URL proxy. Gọi `proxy()` tắt proxy tự phát hiện của
+        // reqwest, nên chế độ Auto tự đọc lại bằng cùng bộ đọc (`Matcher::from_system`).
         builder = match proxy.mode {
-            // Mặc định của reqwest: đọc biến môi trường (+ cấu hình hệ thống nếu bật feature).
-            ProxyMode::Auto => builder,
             ProxyMode::Off => builder.no_proxy(),
             ProxyMode::Custom => {
                 proxy.validate().map_err(Error::Proxy)?;
-                let p = reqwest::Proxy::all(proxy.normalized_url())
-                    .map_err(|e| Error::Proxy(e.to_string()))?
-                    .no_proxy(reqwest::NoProxy::from_string(&proxy.bypass));
-                // `proxy()` tắt luôn proxy tự phát hiện: chỉ dùng đúng proxy này.
-                builder.proxy(p)
+                let target = reqwest::Url::parse(&proxy.normalized_url())
+                    .map_err(|e| Error::Proxy(e.to_string()))?;
+                let rules = proxy.clone();
+                builder.proxy(reqwest::Proxy::custom(move |url| {
+                    let host = url.host_str()?;
+                    (!rules.goes_direct(host)).then(|| target.clone())
+                }))
+            }
+            ProxyMode::Auto => {
+                // Biến môi trường (+ cấu hình hệ thống khi bật feature `system-proxy`), đọc một lần.
+                let detected = hyper_util::client::proxy::matcher::Matcher::from_system();
+                let rules = proxy.clone();
+                builder.proxy(reqwest::Proxy::custom(move |url| {
+                    let host = url.host_str()?;
+                    if rules.goes_direct(host) {
+                        return None;
+                    }
+                    let uri: http::Uri = url.as_str().parse().ok()?;
+                    detected.intercept(&uri).and_then(|i| intercept_url(&i))
+                }))
             }
         };
         Ok(Self {
@@ -122,6 +138,46 @@ impl HttpClient {
     }
 }
 
+/// URL proxy (kèm `user:pass` nếu có) từ kết quả của bộ đọc proxy môi trường/hệ thống.
+fn intercept_url(i: &hyper_util::client::proxy::matcher::Intercept) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(&i.uri().to_string()).ok()?;
+    let creds = match (i.basic_auth(), i.raw_auth()) {
+        (Some(h), _) => {
+            let b64 = h.to_str().ok()?.strip_prefix("Basic ")?;
+            String::from_utf8(base64_decode(b64.trim())?).ok()?
+        }
+        (None, Some((u, p))) => format!("{u}:{p}"),
+        (None, None) => return Some(url),
+    };
+    let (user, pass) = creds.split_once(':').unwrap_or((&creds, ""));
+    url.set_username(user).ok()?;
+    url.set_password(Some(pass)).ok()?;
+    Some(url)
+}
+
+/// Giải mã base64 chuẩn (có hoặc không `=`). Chỉ dùng cho header `Proxy-Authorization` ngắn.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|&c| c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
 fn to_header_map(headers: &[Header]) -> Result<HeaderMap, Error> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for h in headers {
@@ -141,5 +197,40 @@ fn classify(e: reqwest::Error, timeout_ms: Option<u64>) -> Error {
         Error::Connect(e.to_string())
     } else {
         Error::Http(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper_util::client::proxy::matcher::Matcher;
+
+    fn detected(proxy: &str) -> Option<reqwest::Url> {
+        let m = Matcher::builder().all(proxy.to_string()).build();
+        let uri: http::Uri = "http://api.example.com/x".parse().unwrap();
+        intercept_url(&m.intercept(&uri)?)
+    }
+
+    #[test]
+    fn intercept_url_keeps_proxy_credentials() {
+        let u = detected("http://alice:p%40ss@proxy.local:3128").unwrap();
+        assert_eq!(u.host_str(), Some("proxy.local"));
+        assert_eq!(u.port(), Some(3128));
+        assert_eq!(u.username(), "alice");
+        assert_eq!(u.password(), Some("p%40ss"));
+        let plain = detected("http://proxy.local:8080").unwrap();
+        assert_eq!(plain.username(), "");
+        assert_eq!(plain.password(), None);
+    }
+
+    #[test]
+    fn base64_decode_standard() {
+        assert_eq!(
+            base64_decode("QWxhZGRpbjpvcGVuc2VzYW1l").unwrap(),
+            b"Aladdin:opensesame"
+        );
+        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
+        assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
+        assert!(base64_decode("a$b").is_none());
     }
 }

@@ -18,6 +18,67 @@ async fn get_returns_status_and_body() {
     assert_eq!(resp.size_bytes, 5);
 }
 
+/// Task 030: ảnh giữ nguyên bytes (không thành chuỗi vỡ), body rỗng; SVG vẫn là văn bản.
+#[tokio::test]
+async fn image_response_keeps_raw_bytes() {
+    let server = testkit::http_server();
+    let resp = client()
+        .execute(&RequestSpec::get(server.url("/image/png")))
+        .await
+        .unwrap();
+    let png = testkit::png_2x1();
+    assert_eq!(resp.image.as_deref(), Some(&png[..]));
+    assert_eq!(resp.body, "");
+    assert_eq!(resp.size_bytes, png.len());
+    assert!(!serde_json::to_string(&resp).unwrap().contains("\"image\":"));
+
+    // CDN hay trả ảnh với application/octet-stream: nhận theo chữ ký bytes.
+    let octet = client()
+        .execute(&RequestSpec::get(server.url("/image/octet")))
+        .await
+        .unwrap();
+    assert_eq!(octet.image.as_deref(), Some(&png[..]));
+    assert_eq!(octet.body, "");
+
+    let svg = client()
+        .execute(&RequestSpec::get(server.url("/image/svg")))
+        .await
+        .unwrap();
+    assert_eq!(svg.body, "<svg/>");
+    assert!(svg.image.is_none());
+    let hello = client()
+        .execute(&RequestSpec::get(server.url("/hello")))
+        .await
+        .unwrap();
+    assert!(hello.image.is_none());
+}
+
+#[test]
+fn binary_image_content_types() {
+    use rest_tool_core::model::is_binary_image;
+    assert!(is_binary_image("image/png"));
+    assert!(is_binary_image("IMAGE/JPEG; q=1"));
+    assert!(!is_binary_image("image/svg+xml"));
+    assert!(!is_binary_image("text/html"));
+    assert!(!is_binary_image("img"));
+    use rest_tool_core::model::is_image_response;
+    let png = testkit::png_2x1();
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10];
+    assert!(is_image_response(Some("application/octet-stream"), &png));
+    assert!(is_image_response(None, &jpeg));
+    assert!(is_image_response(Some("binary/octet-stream"), b"GIF89a..."));
+    assert!(is_image_response(None, b"RIFF\0\0\0\0WEBPVP8 "));
+    assert!(is_image_response(Some("image/png"), b"bytes gi cung duoc"));
+    // Văn bản không bao giờ thành ảnh, dù bắt đầu giống chữ ký.
+    assert!(!is_image_response(Some("text/plain"), b"GIF89a la chu"));
+    assert!(!is_image_response(Some("application/json"), &jpeg));
+    assert!(!is_image_response(
+        Some("application/octet-stream"),
+        b"BM thuong"
+    ));
+    assert!(!is_image_response(None, b"hello"));
+}
+
 #[tokio::test]
 async fn post_sends_body_and_headers() {
     let server = testkit::http_server();

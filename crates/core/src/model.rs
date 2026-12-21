@@ -311,6 +311,58 @@ pub struct ResponseData {
     pub body: String,
     pub size_bytes: usize,
     pub elapsed_ms: u64,
+    /// Bytes gốc khi response là ảnh (`Content-Type: image/*`, trừ SVG): khi đó `body` rỗng, để không
+    /// giữ hai bản và không biến ảnh thành chuỗi vỡ. Không xuất ra JSON.
+    #[serde(skip)]
+    pub image: Option<Vec<u8>>,
+}
+
+/// Content-Type là ảnh dạng nhị phân (SVG là văn bản nên không tính).
+pub fn is_binary_image(content_type: &str) -> bool {
+    let ct = content_type.trim_start();
+    ct.get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("image/"))
+        && !ct[6..].to_ascii_lowercase().starts_with("svg")
+}
+
+/// Response là ảnh: Content-Type `image/*` (trừ SVG), hoặc Content-Type không nói rõ (không có,
+/// `application/octet-stream`, …: không phải văn bản/JSON/XML) mà bytes đầu là chữ ký PNG, JPEG, GIF,
+/// WebP hay BMP. Nhiều CDN trả ảnh với `application/octet-stream`.
+pub fn is_image_response(content_type: Option<&str>, bytes: &[u8]) -> bool {
+    let ct = content_type.unwrap_or("").trim().to_ascii_lowercase();
+    if is_binary_image(&ct) {
+        return true;
+    }
+    let textual = ct.starts_with("text/")
+        || [
+            "json",
+            "xml",
+            "javascript",
+            "html",
+            "svg",
+            "form",
+            "yaml",
+            "csv",
+        ]
+        .iter()
+        .any(|t| ct.contains(t));
+    !textual && has_image_signature(bytes)
+}
+
+/// Bytes đầu là chữ ký của một định dạng ảnh mà giao diện giải mã được.
+pub fn has_image_signature(b: &[u8]) -> bool {
+    b.starts_with(b"\x89PNG\r\n\x1a\n")
+        || b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || b.starts_with(b"GIF87a")
+        || b.starts_with(b"GIF89a")
+        || (b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"))
+        || (b.starts_with(b"BM")
+            && b.get(14..18).is_some_and(|h| {
+                matches!(
+                    u32::from_le_bytes([h[0], h[1], h[2], h[3]]),
+                    12 | 40 | 52 | 56 | 108 | 124
+                )
+            }))
 }
 
 #[cfg(test)]

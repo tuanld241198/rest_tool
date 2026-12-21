@@ -73,3 +73,5 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-15 027: nhánh claude/20261215-proxy-tu-dong; người dùng chốt 3 điểm; code goes_direct + Proxy::custom, test core/cli/app qua, chuẩn bị verify.
 - 2026-12-15 027 xong: VERIFY PASS, report reports/027-proxy-tu-dong.md, push nhánh claude/20261215-proxy-tu-dong.
 - 2026-12-15 task 028: gợi ý biến realtime khi gõ {{ (suggest.rs, vars::show, body); verify PASS; nhánh claude/20261215-goi-y-bien
+- 2026-12-21 task 030: hiển thị ảnh trong response (core giữ bytes ảnh, nhận octet-stream theo chữ ký; GUI image_view + texture); verify PASS; nhánh claude/20261221-hien-thi-anh
+- 2026-12-21 task 030: người dùng chọn bật GIF/WebP (binary 7.75/8 MB); verify PASS; push lại nhánh claude/20261221-hien-thi-anh

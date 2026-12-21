@@ -1787,9 +1787,13 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
     // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
     let pasting = ui.memory(|m| m.has_focus(body_id))
         && ui.input(|i| i.events.iter().any(|ev| matches!(ev, Event::Paste(_))));
+    // Ô body chiếm hết chiều cao còn lại của khung (ít nhất 10 dòng), bấm vào chỗ trống phía dưới vẫn
+    // đặt được con trỏ. Chỉ đổi kích thước khung, không thêm bộ đệm nào.
     ScrollArea::vertical()
         .id_salt("body-scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
+            let fill_h = ui.available_height();
             let vars = vc.vars;
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 let text = buf.as_str();
@@ -1804,6 +1808,7 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
                 .code_editor()
                 .desired_rows(10)
                 .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, fill_h))
                 .layouter(&mut layouter)
                 .show(ui);
             if let Some(h) = crate::vars::hit_test(ui, &out) {
@@ -4259,6 +4264,46 @@ mod tests {
     fn open_body_tab(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
         ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+    }
+
+    /// Ô body JSON giãn hết chiều cao trống phía trên khung response (không cố định 10 dòng), và co
+    /// lại khi kéo khung response lên cao.
+    #[test]
+    fn body_editor_fills_free_height() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.body_kind = BodyKind::Json;
+        s.editor.body = "{}".into();
+        open_body_tab(&ctx);
+        // Cửa sổ cao như màn hình 1080p (frame() mặc định chỉ 800 px: chỗ trống vừa đủ 10 dòng).
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 1000.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| draw(ui, &mut s))
+                .drop_without_applying_deltas();
+        }
+        let body = ctx.read_response(Id::unique(BODY_ID)).unwrap().rect;
+        let font = egui::TextStyle::Monospace.resolve(&ctx.global_style());
+        let row_h = ctx.fonts_mut(|f| f.row_height(&font));
+        // Response mặc định 380 px ở dưới; ô body phải giãn tới sát nó (không dừng ở 10 dòng).
+        assert!(
+            body.height() > row_h * 10.0 + 100.0,
+            "ô body chỉ cao {} (10 dòng = {})",
+            body.height(),
+            row_h * 10.0
+        );
+        assert!(
+            body.bottom() <= 1000.0 - 380.0,
+            "không đè lên khung response: {body:?}"
+        );
+        assert!(
+            body.bottom() > 1000.0 - 380.0 - 40.0,
+            "chạm gần khung response: {body:?}"
+        );
     }
 
     fn click_at(ctx: &egui::Context, s: &mut AppState, p: egui::Pos2) {

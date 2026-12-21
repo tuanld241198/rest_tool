@@ -39,7 +39,7 @@
 |---|----------|---------|------|
 | 1 | image/png giữ bytes, body rỗng, không ra JSON; SVG/văn bản giữ nguyên | PASS | `core/tests/http.rs::image_response_keeps_raw_bytes` |
 | 2 | octet-stream/không Content-Type + chữ ký → ảnh; văn bản/JSON không bao giờ | PASS | `image_response_keeps_raw_bytes`, `binary_image_content_types` |
-| 3 | PNG đúng màu, JPEG, thu nhỏ ≤ 2048, từ chối > 8 MP, rác báo lỗi | PASS | `image_view::tests::*` (4 test) |
+| 3 | PNG/GIF/WebP đúng màu, JPEG, thu nhỏ ≤ 2048, từ chối > 8 MP, rác báo lỗi | PASS | `image_view::tests::*` (5 test) |
 | 4 | GUI một texture đúng cỡ, không giải mã lại, không Copy/Tìm, Ctrl+F bỏ qua, bỏ texture khi đổi response; ảnh hỏng báo lỗi | PASS | `ui::tests::image_response_renders_as_texture`, `broken_image_shows_error` |
 | 5 | Verify PASS, trong ngân sách | PASS | bảng dưới |
 
@@ -47,14 +47,16 @@
 
 | Chỉ số | Trước (report 028) | Sau | Ngân sách |
 |--------|-------------------|-----|-----------|
-| binary rest-tool | 7.17 MB | 7.45 MB | 8 MB |
+| binary rest-tool | 7.17 MB | 7.75 MB | 8 MB |
 | binary rt | 2.49 MB | 2.49 MB | 3 MB |
-| RAM đỉnh rt | 7.75 MB | 6.57 MB | 12 MB |
+| RAM đỉnh rt | 7.75 MB | 6.54 MB | 12 MB |
 
-bench-gui ws_mb: idle 9.0 / big 6.8 / sent 6.3 / json 10.3 (028: 14.8 / 7.3 / 12.7 / 8.3) — không tăng.
+bench-gui ws_mb: idle 5.9 / big 10.7 / sent 11.0 / json 11.5 (028: 14.8 / 7.3 / 12.7 / 8.3; lần đo jpeg-only:
+9.0 / 6.8 / 6.3 / 10.3). Dao động đo, không theo hướng nào; bench không mở ảnh nên code mới không chạy.
 
-Binary GUI +0.28 MB (+3.9%), do bộ giải mã JPEG (zune-jpeg). Đã đo: bật thêm GIF+WebP thì lên 7.75 MB
-(+0.3 MB nữa) nên **chưa bật**; ảnh GIF/WebP vẫn được nhận là ảnh nhưng hiện "Không hiển thị được ảnh".
+Binary GUI +0.58 MB (+8%): JPEG (zune-jpeg) +0.28 MB, GIF+WebP thêm +0.30 MB. Bản đầu chỉ bật JPEG;
+**người dùng chọn bật GIF/WebP** (2026-12-21). Còn 0.25 MB tới ngân sách 8 MB. Muốn giảm lại: bỏ feature
+`gif`/`webp` (hai định dạng đó sẽ báo lỗi định dạng thay vì hiện ảnh).
 
 RAM khi xem ảnh (không có trong bench): bytes nén (một bản) + texture ≤ 4 byte/điểm ảnh, tối đa
 2048×2048 = 16 MB; lúc giải mã có bộ đệm tạm ≤ 8 MP × 4 byte, giải phóng ngay. Texture bỏ khi chuyển
@@ -63,11 +65,11 @@ sang response không phải ảnh.
 ## Dependency mới (và lý do)
 
 `image 0.25.10` khai báo trực tiếp trong `crates/app` — đã có sẵn trong cây (qua eframe/arboard, png+bmp);
-chỉ bật thêm feature `jpeg` (kéo `zune-jpeg`, `zune-core`). Viết bộ giải mã JPEG tay là vài nghìn dòng.
+bật thêm feature `jpeg` (kéo `zune-jpeg`, `zune-core`), `gif` (`gif`, `weezl`, `color_quant`), `webp` (`image-webp`). Viết bộ giải mã JPEG tay là vài nghìn dòng.
 
 ## Rủi ro / việc còn lại
 
-- GIF/WebP chưa hiển thị (chờ người dùng quyết +0.3 MB binary).
+- GIF động chỉ hiện khung đầu.
 - Ảnh > 8 MP không hiển thị (chặn RAM); ảnh > 2048 px hiển thị bản thu nhỏ.
 - CLI: với ảnh `body` là `""` (trước là chuỗi vỡ); chưa có lệnh lưu ảnh ra file.
 - Chưa thử bằng tay trên app thật; test giao diện kiểm texture qua egui headless.
@@ -76,30 +78,30 @@ chỉ bật thêm feature `jpeg` (kéo `zune-jpeg`, `zune-core`). Viết bộ gi
 
 ```text
 binary rt     : 2.49 MB (ngân sách 3 MB)
-RAM đỉnh rt   : 6.53 MB (ngân sách 12 MB, 18 mẫu)
-5000 request, trung bình 0.103 ms/request
+RAM đỉnh rt   : 6.54 MB (ngân sách 12 MB, 15 mẫu)
+5000 request, trung bình 0.083 ms/request
 Trong ngân sách.
 ==> bench-gui
 
 scenario ws_mb ws_peak_mb priv_mb samples
 -------- ----- ---------- ------- -------
-idle      8.50      58.40   57.70      78
-big       8.40      78.90  109.90      77
-sent      6.20      86.20  109.40      81
-json     11.30      88.00   51.70      80
+idle      5.90      90.50  109.00      82
+big      10.70      92.70   49.60      79
+sent     11.00      84.80   51.30      80
+json     11.50      54.00   53.00      83
 
 
-binary rest-tool: 7.45 MB (ngân sách 8 MB)
+binary rest-tool: 7.75 MB (ngân sách 8 MB)
 GUI trong ngân sách.
 
 
 step        ok seconds
 ----        -- -------
 fmt       True    0.40
-clippy    True    0.70
-test      True   19.20
-bench     True    1.10
-bench-gui True   22.00
+clippy    True    1.60
+test      True   26.10
+bench     True    1.00
+bench-gui True  111.70
 
 
 VERIFY: PASS
@@ -115,7 +117,7 @@ VERIFY: PASS
 
 - core: response ảnh (image/* hoặc octet-stream có chữ ký PNG/JPEG/GIF/WebP/BMP) giữ bytes trong
   `ResponseData.image`, body rỗng (không còn chuỗi lossy)
-- GUI: tab Body hiện ảnh vừa khung, ghi kích thước; giải mã một lần, một texture, thu nhỏ ≤ 2048, chặn > 8 MP
+- GUI: tab Body hiện ảnh PNG/JPEG/GIF/WebP/BMP vừa khung, ghi kích thước; giải mã một lần, một texture, thu nhỏ ≤ 2048, chặn > 8 MP
 - `ResponseState::Done` box hoá (clippy large_enum_variant)
 
 ## Kiểm tra
@@ -127,12 +129,12 @@ VERIFY: PASS
 
 | Chỉ số | Trước | Sau | Ngân sách |
 |--------|-------|-----|-----------|
-| binary rest-tool | 7.17 MB | 7.45 MB | 8 MB |
-| RAM đỉnh rt | 7.75 MB | 6.57 MB | 12 MB |
+| binary rest-tool | 7.17 MB | 7.75 MB | 8 MB |
+| RAM đỉnh rt | 7.75 MB | 6.54 MB | 12 MB |
 
 ## Rủi ro / còn lại
 
-GIF/WebP chưa bật (+0.3 MB binary); ảnh > 8 MP không hiển thị.
+Binary +0.58 MB (GIF/WebP theo lựa chọn người dùng, còn 0.25 MB tới ngân sách); GIF động chỉ khung đầu; ảnh > 8 MP không hiển thị.
 
 ## Cách tự thử
 

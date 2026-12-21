@@ -20,7 +20,7 @@ pub struct Decoded {
     pub height: u32,
 }
 
-/// Giải mã PNG/JPEG/BMP (GIF/WebP chưa bật để giữ binary nhỏ: báo lỗi định dạng). Lỗi trả về câu ngắn.
+/// Giải mã PNG/JPEG/GIF (khung đầu)/WebP/BMP. Lỗi trả về câu ngắn.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     let reader = || {
         image::ImageReader::new(Cursor::new(bytes))
@@ -135,6 +135,26 @@ mod tests {
         head.extend_from_slice(&[0; 24]);
         let e = decode(&head).err().unwrap();
         assert!(e.contains("quá lớn"), "{e}");
+    }
+
+    #[test]
+    fn decodes_gif_and_webp() {
+        let rgba = [255u8, 0, 0, 255, 0, 0, 255, 255];
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode(&rgba, 2, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        let mut webp = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .write_image(&rgba, 2, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        for (name, bytes) in [("gif", gif), ("webp", webp)] {
+            assert!(rest_tool_core::model::has_image_signature(&bytes), "{name}");
+            let d = decode(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(d.image.size, [2, 1], "{name}");
+            assert_eq!(d.image.pixels[0], Color32::RED, "{name}");
+            assert_eq!(d.image.pixels[1], Color32::BLUE, "{name}");
+        }
     }
 
     #[test]

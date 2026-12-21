@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261221-hien-thi-anh (task 030). Quyết có bật GIF/WebP (+0.3 MB) không.
+- Tạo PR cho nhánh claude/20261221-hien-thi-anh (task 030).

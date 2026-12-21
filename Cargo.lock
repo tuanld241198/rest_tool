@@ -1567,6 +1567,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2655,6 +2657,7 @@ name = "rest-tool"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "image",
  "rest_tool_core",
  "serde",
  "serde_json",

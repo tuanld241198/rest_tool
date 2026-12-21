@@ -105,7 +105,7 @@ impl HttpClient {
         let started = Instant::now();
         let resp = req.send().await.map_err(|e| classify(e, spec.timeout_ms))?;
         let status = resp.status().as_u16();
-        let headers = resp
+        let headers: Vec<Header> = resp
             .headers()
             .iter()
             .map(|(k, v)| Header::new(k.as_str(), String::from_utf8_lossy(v.as_bytes())))
@@ -115,13 +115,26 @@ impl HttpClient {
             .await
             .map_err(|e| classify(e, spec.timeout_ms))?;
         let elapsed_ms = started.elapsed().as_millis() as u64;
+        let content_type = headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+            .map(|h| h.value.as_str());
+        let is_image = crate::model::is_image_response(content_type, &bytes);
+        let size_bytes = bytes.len();
+        let (body, image) = if is_image {
+            // Giữ nguyên bytes (không sao chép khi Bytes là chủ duy nhất).
+            (String::new(), Some(Vec::from(bytes)))
+        } else {
+            (String::from_utf8_lossy(&bytes).into_owned(), None)
+        };
 
         Ok(ResponseData {
             status,
             headers,
-            size_bytes: bytes.len(),
-            body: String::from_utf8_lossy(&bytes).into_owned(),
+            size_bytes,
+            body,
             elapsed_ms,
+            image,
         })
     }
 }

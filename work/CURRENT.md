@@ -34,4 +34,4 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261221-hien-thi-anh (task 030).
+- Tạo PR cho nhánh claude/20261221-o-body-cao (task 031).

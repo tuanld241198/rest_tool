@@ -31,6 +31,7 @@
 | 027 | [Proxy tự quyết định theo host của request](tasks/027-proxy-tu-dong.md) | Xong trên nhánh — [report](../reports/027-proxy-tu-dong.md) |
 | 028 | [Gợi ý biến môi trường khi gõ](tasks/028-goi-y-bien.md) | Xong trên nhánh — [report](../reports/028-goi-y-bien.md) |
 | 030 | [Hiển thị ảnh trong response](tasks/030-hien-thi-anh.md) | Xong trên nhánh — [report](../reports/030-hien-thi-anh.md) |
+| 031 | [Ô body request giãn hết chiều cao](tasks/031-o-body-cao.md) | Xong trên nhánh — [report](../reports/031-o-body-cao.md) |
 | 011 | Version lấy lúc release (`RT_VERSION`), không cần PR nâng Cargo.toml | Xong trên nhánh — [report](../reports/011-version-khi-release.md) |
 
 Thứ tự do người dùng chốt ngày 2026-11-30: curl → thư mục → UI, rồi mới WebSocket/Socket.IO.

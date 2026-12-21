@@ -319,6 +319,8 @@ pub struct ResponseView {
     pub wrap_px: u32,
     /// Vùng bôi đen: (byte neo, byte đầu con trỏ), theo body nên không mất khi cuộn.
     pub sel: Option<(usize, usize)>,
+    /// Bytes gốc khi response là ảnh (body rỗng). Giao diện giải mã khi hiển thị.
+    pub image: Option<Vec<u8>>,
 }
 
 /// Dòng dài hơn mức này được cắt thành nhiều dòng hiển thị (JSON/HTML viết liền một dòng).
@@ -702,6 +704,7 @@ impl ResponseView {
             visible: Vec::new(),
             wrap_px: 0,
             sel: None,
+            image: data.image,
         }
     }
 }
@@ -812,7 +815,8 @@ pub enum ResponseState {
     Waiting,
     /// Người dùng huỷ khi đang chờ.
     Cancelled,
-    Done(ResponseView),
+    /// Box: ResponseView lớn (~240 byte), các biến thể khác nhỏ; mỗi tab giữ một ResponseState.
+    Done(Box<ResponseView>),
     Failed(String),
 }
 
@@ -1755,7 +1759,7 @@ impl AppState {
         };
         let (item, _) = self.jobs.swap_remove(pos);
         let state = match result {
-            Ok(data) => ResponseState::Done(ResponseView::from_data(data)),
+            Ok(data) => ResponseState::Done(Box::new(ResponseView::from_data(data))),
             Err(e) => ResponseState::Failed(e),
         };
         if item != self.selected {
@@ -2176,6 +2180,7 @@ mod tests {
             body: body.into(),
             size_bytes: body.len(),
             elapsed_ms: 3,
+            image: None,
         }
     }
 

@@ -245,7 +245,7 @@ fn shortcuts(ui: &Ui, s: &mut AppState) {
         s.cancel_send();
     }
     // Ctrl+F: mở tìm kiếm trong response body (chuyển sang tab Body, đặt con trỏ vào ô tìm).
-    if find && matches!(s.response, ResponseState::Done(_)) {
+    if find && matches!(&s.response, ResponseState::Done(v) if v.image.is_none()) {
         s.search.open = true;
         s.search.scroll_pending = !s.search.matches.is_empty();
         ui.data_mut(|d| d.insert_temp(Id::unique(RESPONSE_TAB_ID), ResponseTab::Body));
@@ -1787,9 +1787,13 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
     // Dán vào ô body: định dạng ngay sau khi ô text nhận nội dung dán.
     let pasting = ui.memory(|m| m.has_focus(body_id))
         && ui.input(|i| i.events.iter().any(|ev| matches!(ev, Event::Paste(_))));
+    // Ô body chiếm hết chiều cao còn lại của khung (ít nhất 10 dòng), bấm vào chỗ trống phía dưới vẫn
+    // đặt được con trỏ. Chỉ đổi kích thước khung, không thêm bộ đệm nào.
     ScrollArea::vertical()
         .id_salt("body-scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
+            let fill_h = ui.available_height();
             let vars = vc.vars;
             let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 let text = buf.as_str();
@@ -1804,6 +1808,7 @@ fn raw_body_editor(ui: &mut Ui, e: &mut Editor, p: &Palette, vc: &mut VarCtx) ->
                 .code_editor()
                 .desired_rows(10)
                 .desired_width(f32::INFINITY)
+                .min_size(egui::vec2(0.0, fill_h))
                 .layouter(&mut layouter)
                 .show(ui);
             if let Some(h) = crate::vars::hit_test(ui, &out) {
@@ -2017,6 +2022,10 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
     }
     ui.label(RichText::new("RESPONSE").small().strong().color(p.weak));
     s.reveal_search_target();
+    if !matches!(&s.response, ResponseState::Done(v) if v.image.is_some()) {
+        // Không còn xem ảnh: bỏ texture ngay (RAM/GPU), không đợi ảnh kế tiếp.
+        ui.data_mut(|d| d.remove::<ImageCache>(Id::unique(IMAGE_TEX_ID)));
+    }
     // Xuống dòng body theo bề rộng khung (chỉ tính lại khi bề rộng đổi).
     if let ResponseState::Done(v) = &mut s.response {
         let g = BodyGeometry::of(ui, v);
@@ -2076,11 +2085,13 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                             .small(),
                     );
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Copy body").clicked() {
-                        copy = Some(v.body.clone());
-                    }
-                });
+                if v.image.is_none() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Copy body").clicked() {
+                            copy = Some(v.body.clone());
+                        }
+                    });
+                }
             });
 
             let tab_id = Id::unique(RESPONSE_TAB_ID);
@@ -2092,7 +2103,7 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                     ResponseTab::Headers,
                     format!("Headers ({})", v.headers.len()),
                 );
-                if tab == ResponseTab::Body && !s.search.open {
+                if tab == ResponseTab::Body && !s.search.open && v.image.is_none() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Tìm (Ctrl+F)").clicked() {
                             s.search.open = true;
@@ -2103,13 +2114,21 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
             });
             ui.data_mut(|d| d.insert_temp(tab_id, tab));
 
-            if tab == ResponseTab::Body && s.search.open {
+            if tab == ResponseTab::Body && s.search.open && v.image.is_none() {
                 s.search.refresh(&v.body, s.response_gen);
                 search_bar(ui, &mut s.search, &p);
             }
 
             let mut out = BodyOut::default();
             match tab {
+                ResponseTab::Body if v.image.is_some() => {
+                    image_body(
+                        ui,
+                        v.image.as_deref().unwrap_or_default(),
+                        s.response_gen,
+                        &p,
+                    );
+                }
                 ResponseTab::Body => {
                     // Chỉ cuộn dọc: dòng dài đã xuống dòng theo khung.
                     let area = ScrollArea::vertical()
@@ -2154,6 +2173,55 @@ fn response_panel(ui: &mut Ui, s: &mut AppState) {
                 ui.ctx().copy_text(text);
                 s.info("Đã chép body");
             }
+        }
+    }
+}
+
+/// Id bộ nhớ tạm giữ texture ảnh của response đang xem (chỉ một texture sống mỗi lúc).
+const IMAGE_TEX_ID: &str = "response-image";
+
+/// Ảnh response đã giải mã cho lần nhận gen: texture + kích thước gốc, hoặc lỗi giải mã
+/// (lưu cả lỗi để không giải mã lại mỗi khung hình).
+#[derive(Clone)]
+struct ImageCache {
+    response_gen: u64,
+    tex: Result<(egui::TextureHandle, u32, u32), String>,
+}
+
+/// Body là ảnh (task 030): giải mã một lần cho mỗi response, vừa bề rộng khung, không phóng to quá
+/// kích thước thật; cuộn khi cao hơn khung.
+fn image_body(ui: &mut Ui, bytes: &[u8], response_gen: u64, p: &Palette) {
+    let id = Id::unique(IMAGE_TEX_ID);
+    let cache = match ui.data(|d| d.get_temp::<ImageCache>(id)) {
+        Some(c) if c.response_gen == response_gen => c,
+        _ => {
+            // Bỏ texture cũ trước khi giải mã ảnh mới để không có hai texture cùng lúc.
+            ui.data_mut(|d| d.remove::<ImageCache>(id));
+            let tex = crate::image_view::decode(bytes).map(|d| {
+                let t =
+                    ui.ctx()
+                        .load_texture("response-image", d.image, egui::TextureOptions::LINEAR);
+                (t, d.width, d.height)
+            });
+            let c = ImageCache { response_gen, tex };
+            ui.data_mut(|d| d.insert_temp(id, c.clone()));
+            c
+        }
+    };
+    match &cache.tex {
+        Ok((tex, w, h)) => {
+            ui.label(RichText::new(format!("Ảnh {w}×{h}")).color(p.weak).small());
+            ScrollArea::both()
+                .id_salt("response-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let real = egui::vec2(*w as f32, *h as f32) / ui.ctx().pixels_per_point();
+                    let scale = (ui.available_width() / real.x).min(1.0);
+                    ui.add(egui::Image::new(tex).fit_to_exact_size(real * scale));
+                });
+        }
+        Err(e) => {
+            ui.label(RichText::new(format!("Không hiển thị được ảnh: {e}")).color(p.error));
         }
     }
 }
@@ -3400,6 +3468,7 @@ mod tests {
                 body: "{\"tên\":\"Hà Nội\"}".into(),
                 size_bytes: 20,
                 elapsed_ms: 5,
+                image: None,
             }),
         );
         frame(&ctx, &mut s, vec![]);
@@ -3688,6 +3757,7 @@ mod tests {
                 size_bytes: body.len(),
                 body,
                 elapsed_ms: 1,
+                image: None,
             }),
         );
         frame(&ctx, &mut s, vec![]);
@@ -3715,7 +3785,90 @@ mod tests {
                 size_bytes: body.len(),
                 body,
                 elapsed_ms: 1,
+                image: None,
             }),
+        );
+    }
+
+    /// Task 030: response ảnh hiện thành ảnh (một texture đúng kích thước), không có nút Copy/Tìm;
+    /// Ctrl+F không mở tìm kiếm; response kế tiếp là văn bản thì texture được bỏ.
+    #[test]
+    fn image_response_renders_as_texture() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        let png = testkit::png_2x1();
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "image/png")],
+                size_bytes: png.len(),
+                body: String::new(),
+                elapsed_ms: 1,
+                image: Some(png),
+            }),
+        );
+        let (texts, out) = body_texts(&ctx, &mut s, vec![]);
+        let has = |t: &str| texts.iter().any(|(x, _)| x.contains(t));
+        assert!(has("Ảnh 2×1"), "{texts:?}");
+        assert!(!has("Copy body") && !has("Tìm (Ctrl+F)"));
+        let sizes: Vec<_> = out
+            .textures_delta
+            .set
+            .values()
+            .flat_map(|d| d.iter().map(|d| d.image.size()))
+            .collect();
+        assert!(sizes.contains(&[2, 1]), "{sizes:?}");
+        out.drop_without_applying_deltas();
+        let id = Id::unique(IMAGE_TEX_ID);
+        assert!(ctx.data(|d| d.get_temp::<ImageCache>(id)).is_some());
+
+        // Khung hình sau không giải mã lại (không tải texture mới).
+        let (_, out) = body_texts(&ctx, &mut s, vec![]);
+        let again = out.textures_delta.set.values().flat_map(|d| d.iter());
+        assert!(again.into_iter().all(|d| d.image.size() != [2, 1]));
+        out.drop_without_applying_deltas();
+
+        frame(&ctx, &mut s, vec![key(Key::F, egui::Modifiers::COMMAND)]);
+        assert!(!s.search.open, "ảnh không có gì để tìm");
+
+        with_body(&mut s, "xin chào".into(), "text/plain");
+        frame(&ctx, &mut s, vec![]);
+        assert!(
+            ctx.data(|d| d.get_temp::<ImageCache>(id)).is_none(),
+            "bỏ texture cũ"
+        );
+    }
+
+    /// Ảnh hỏng: báo lỗi trong khung, không panic.
+    #[test]
+    fn broken_image_shows_error() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        s.editor.url = "http://h".into();
+        s.send();
+        let (job, _) = s.outbox.remove(0);
+        s.receive(
+            job,
+            Ok(ResponseData {
+                status: 200,
+                headers: vec![Header::new("content-type", "image/jpeg")],
+                size_bytes: 3,
+                body: String::new(),
+                elapsed_ms: 1,
+                image: Some(vec![1, 2, 3]),
+            }),
+        );
+        let (texts, out) = body_texts(&ctx, &mut s, vec![]);
+        out.drop_without_applying_deltas();
+        assert!(
+            texts
+                .iter()
+                .any(|(x, _)| x.contains("Không hiển thị được ảnh")),
+            "{texts:?}"
         );
     }
 
@@ -3949,6 +4102,7 @@ mod tests {
                 body: r#"{"a":{"ẩn":"giá trị cần tìm"},"b":2}"#.into(),
                 size_bytes: 10,
                 elapsed_ms: 1,
+                image: None,
             }),
         );
         frame(&ctx, &mut s, vec![]);
@@ -3988,6 +4142,7 @@ mod tests {
                 body: r#"[{"tên":"Hà Nội"},{"tên":"HÀ NỘI"},{"tên":"Huế"}]"#.into(),
                 size_bytes: 10,
                 elapsed_ms: 1,
+                image: None,
             }),
         );
         frame(&ctx, &mut s, vec![]);
@@ -4109,6 +4264,46 @@ mod tests {
     fn open_body_tab(ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(Id::unique("editor-tab"), EditorTab::Body));
         ctx.memory_mut(|m| m.request_focus(Id::unique(BODY_ID)));
+    }
+
+    /// Ô body JSON giãn hết chiều cao trống phía trên khung response (không cố định 10 dòng), và co
+    /// lại khi kéo khung response lên cao.
+    #[test]
+    fn body_editor_fills_free_height() {
+        let ctx = egui::Context::default();
+        let mut s = sample();
+        let id = s.collection.find_by_path(&["Ping"]).unwrap();
+        s.select(id);
+        s.editor.body_kind = BodyKind::Json;
+        s.editor.body = "{}".into();
+        open_body_tab(&ctx);
+        // Cửa sổ cao như màn hình 1080p (frame() mặc định chỉ 800 px: chỗ trống vừa đủ 10 dòng).
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 1000.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| draw(ui, &mut s))
+                .drop_without_applying_deltas();
+        }
+        let body = ctx.read_response(Id::unique(BODY_ID)).unwrap().rect;
+        let font = egui::TextStyle::Monospace.resolve(&ctx.global_style());
+        let row_h = ctx.fonts_mut(|f| f.row_height(&font));
+        // Response mặc định 380 px ở dưới; ô body phải giãn tới sát nó (không dừng ở 10 dòng).
+        assert!(
+            body.height() > row_h * 10.0 + 100.0,
+            "ô body chỉ cao {} (10 dòng = {})",
+            body.height(),
+            row_h * 10.0
+        );
+        assert!(
+            body.bottom() <= 1000.0 - 380.0,
+            "không đè lên khung response: {body:?}"
+        );
+        assert!(
+            body.bottom() > 1000.0 - 380.0 - 40.0,
+            "chạm gần khung response: {body:?}"
+        );
     }
 
     fn click_at(ctx: &egui::Context, s: &mut AppState, p: egui::Pos2) {
@@ -4644,6 +4839,7 @@ mod tests {
                 body: "xin chào".into(),
                 size_bytes: 9,
                 elapsed_ms: 1,
+                image: None,
             }),
         );
         s.select(ping);

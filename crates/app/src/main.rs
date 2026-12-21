@@ -7,6 +7,7 @@ mod file_dialog;
 mod fonts;
 #[cfg(feature = "heap-stats")]
 mod heapstat;
+mod image_view;
 mod json;
 mod query;
 mod state;

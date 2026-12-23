@@ -76,3 +76,4 @@ Append-only, mới nhất ở cuối. Mỗi bước xong là một dòng:
 - 2026-12-21 task 030: hiển thị ảnh trong response (core giữ bytes ảnh, nhận octet-stream theo chữ ký; GUI image_view + texture); verify PASS; nhánh claude/20261221-hien-thi-anh
 - 2026-12-21 task 030: người dùng chọn bật GIF/WebP (binary 7.75/8 MB); verify PASS; push lại nhánh claude/20261221-hien-thi-anh
 - 2026-12-21 task 031: ô body request giãn hết chiều cao trống; verify PASS (target\preview); nhánh claude/20261221-o-body-cao
+- 2026-12-23 quy trình: thêm rtk 1.4.0 (chỉ dự án; PowerShell tự gõ rtk, không mở matcher); không đổi code Rust, không cần verify; nhánh claude/20261223-them-rtk

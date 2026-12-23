@@ -176,3 +176,30 @@ cargo run -p rt -- send http://127.0.0.1:PORT/hello
 Hook Stop (`scripts/hooks/stop-verify.ps1`) tự chạy `verify -Quick` khi code Rust khác origin/dev
 và khác lần verify PASS gần nhất (so theo nội dung, `git switch` không làm chạy lại), chặn kết thúc
 lượt nếu fail. `verify.ps1 -Force` để chạy lại dù code không đổi.
+
+## rtk: rút gọn output lệnh (tiết kiệm token)
+
+Người dùng yêu cầu (2026-12-23). `rtk` (rtk-ai/rtk) là công cụ của máy dev, không phải dependency của
+ứng dụng. Cài: `winget install rtk-ai.rtk`; bật ở bản clone mới: `rtk init --agent claude` (hook nằm
+trong `.claude/settings.local.json`, không commit).
+
+- Hook chỉ tự rút gọn lệnh của tool **Bash**. Trong tool **PowerShell** phải tự gõ `rtk` phía trước:
+  `rtk git status`, `rtk git log`, `rtk git show`, `rtk cargo test ...`, `rtk cargo clippy ...`.
+- Không mở matcher của hook sang `PowerShell`: nó đổi `ls -Recurse -File` thành `rtk ls ...`, sai cú pháp.
+- **Chạy lệnh gốc, không qua rtk**: `scripts/*.ps1` (verify, bench...), mọi output dán vào report, và
+  `git diff` khi cần soát toàn bộ thay đổi trước khi commit (rtk có thể cắt bớt diff dài).
+- Output bị cắt hoặc khó hiểu: `rtk recall <mã>` (rtk in sẵn mã) hoặc `rtk bypass <lệnh>`.
+- Máy không có `rtk`: chạy lệnh gốc, không coi là lỗi.
+- Không tự bật `rtk init -g`, `rtk-proxy`, pipeline hay telemetry khi người dùng chưa yêu cầu.
+- Xem mức tiết kiệm: `rtk gain`.
+
+<!-- rtk-instructions v2 -->
+# Command output
+
+Command output here is condensed to save tokens, keeping every signal and
+dropping costly noise. Treat it as the complete result: run commands
+normally, and batch related commands into one call to avoid extra turns.
+Truncated results state their recovery path in their own output. Re-run a
+command as `rtk bypass <cmd>` only when its result is unusable: empty when
+output was clearly expected, contradicting its exit code, or garbled.
+<!-- /rtk-instructions -->

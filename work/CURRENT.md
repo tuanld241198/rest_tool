@@ -34,4 +34,5 @@ Hoặc: "không đụng code Rust".)
 
 ## Chờ người dùng
 
-- Tạo PR cho nhánh claude/20261221-o-body-cao (task 031).
+- Tạo PR cho nhánh claude/20261223-them-rtk (thêm rtk).
+- Khởi động lại app Claude để nhận PATH và hook rtk.

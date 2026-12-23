@@ -10,6 +10,11 @@ Chỉ làm khi MỌI yêu cầu của người dùng trong lượt này đã xon
 **Claude không tạo pull request** — không gọi `gh pr create`, không gọi connector
 `create_pull_request`. Người dùng tự tạo PR (yêu cầu ngày 2026-12-01).
 
+Chặn bằng máy (bản clone mới bật bằng `git config core.hooksPath scripts/git-hooks`):
+`reference-transaction` từ chối mọi thay đổi `refs/heads/main|master|dev` khi có biến `CLAUDECODE`
+(`--no-verify` không bỏ qua được; người dùng không bị chặn), trừ fast-forward `dev` lên `origin/dev`;
+`pre-push` chặn push lên ba nhánh đó. Nên bật thêm branch protection cho `dev` và `master` trên GitHub.
+
 1. Đang ở nhánh riêng `claude/...`, không phải `dev`/`main`/`master`: `git branch --show-current`.
 2. **Chặn nếu thiếu CodeGraph**: nếu yêu cầu có sửa file `.rs` mà `work/CURRENT.md` chưa có mục
    "Phân tích CodeGraph" với kết quả thật (lệnh đã chạy, symbol, test bị ảnh hưởng) thì làm bước 3
@@ -20,6 +25,9 @@ Chỉ làm khi MỌI yêu cầu của người dùng trong lượt này đã xon
    ```powershell
    pwsh -NoProfile -File scripts/needs-verify.ps1
    ```
+   - "Logic" chỉ gồm danh sách trong `scripts/logic-hash.ps1`: `crates/`, `Cargo.*`, cấu hình
+     rustc/clippy/fmt, `verify.ps1`, `bench-*.ps1`, `budgets.json`. Tài liệu, skill, `release.ps1`,
+     `installer/`, hook, `.gitignore` không tính. So theo nội dung, không so thời gian.
    - `VERIFY: KHÔNG CẦN` (không đổi file logic nào, hoặc code giống hệt lần verify đầy đủ PASS trước)
      và người dùng KHÔNG yêu cầu test: bỏ qua verify, ghi vào report và báo người dùng lý do script
      in ra (không đổi logic code / đã PASS với đúng code này) kèm danh sách file.

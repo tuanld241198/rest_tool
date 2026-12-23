@@ -43,8 +43,20 @@ Làm các bước này TRƯỚC khi sửa file đầu tiên của yêu cầu.
    Ghi vào `work/CURRENT.md` mục "Phân tích CodeGraph": sync hay bỏ qua (số file/dòng), lệnh đã chạy,
    symbol bị ảnh hưởng (số chỗ phụ thuộc), test bị ảnh hưởng, **quyết định thiết kế rút ra**.
    "Thay đổi nhỏ" KHÔNG phải lý do để bỏ bước này.
+   - Không thêm `-Force`, không tự chạy `codegraph sync`/`index`: script chỉ sync khi code khác lần sync
+     trước vượt ngưỡng trong `scripts/codegraph.json`, dưới ngưỡng thì dùng index hiện có.
+   - Dùng CLI, không dùng MCP server của CodeGraph (để nó không chạy nền). `codegraph callers <symbol>`
+     cũng cho biết chỗ bị ảnh hưởng.
+   - Index có thể cũ hơn code một chút: file vừa sửa trong lượt này thì đọc trực tiếp.
+   - Không chạy được CodeGraph: ghi rõ trong report và tiếp tục bằng cách đọc code trực tiếp.
 4. Ghi vào `work/CURRENT.md` theo `work/TEMPLATE.md`: task, mục tiêu, kế hoạch, và dòng
-   `- Nhánh: claude/...`.
+   `- Nhánh: claude/...`, `Trạng thái: in_progress`. Trong lúc làm:
+   - **Trước mỗi bước**: đánh dấu `[>]`, ghi "Bước tiếp theo" là việc sắp làm (bị ngắt giữa chừng thì
+     phiên sau biết đang làm gì).
+   - **Sau mỗi bước**: đánh dấu `[x]` kèm kết quả ngắn; cập nhật "Bước tiếp theo", "File đã đụng",
+     "Verify gần nhất"; thêm một dòng vào `work/JOURNAL.md`.
+   - Ghi điều đã quyết vào "Quyết định đã chốt" để phiên sau không phải suy nghĩ lại.
+   - Viết ngắn, dùng `file:dòng`: CURRENT.md là trạng thái, không phải tài liệu.
 5. **Hiện tên nhánh cho người dùng** (người dùng yêu cầu 2026-12-01), ngay trong tin nhắn đầu tiên
    sau khi tạo nhánh, dạng `**Nhánh: \`claude/...\`**` (tách từ dev @ <commit>), kèm một câu
    CodeGraph cho thấy gì quan trọng (hoặc "không đụng code Rust").
